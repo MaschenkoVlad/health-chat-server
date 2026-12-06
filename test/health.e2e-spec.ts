@@ -7,6 +7,10 @@ import { AppModule } from '../src/app.module';
 import type { AppEnvironment } from '../src/config/environment';
 import { validateEnvironment } from '../src/config/environment';
 import { configureApp } from '../src/configure-app';
+import {
+  TEXT_GENERATION_PORT,
+  type TextGenerationPort,
+} from '../src/modules/chat/application/ports/text-generation.port';
 
 describe.each([
   { name: 'CORS disabled', origin: undefined },
@@ -14,14 +18,23 @@ describe.each([
 ])('Health HTTP API ($name)', ({ origin }) => {
   let app: INestApplication<Server>;
   let server: Server;
+  const generate = jest.fn<
+    ReturnType<TextGenerationPort['generate']>,
+    Parameters<TextGenerationPort['generate']>
+  >();
 
   beforeAll(async () => {
-    const environment = validateEnvironment({ FRONTEND_ORIGIN: origin });
+    const environment = validateEnvironment({
+      ...process.env,
+      FRONTEND_ORIGIN: origin,
+    });
     const moduleFixture = await Test.createTestingModule({
       imports: [AppModule],
     })
       .overrideProvider(ConfigService)
       .useValue({ get: (key: keyof AppEnvironment) => environment[key] })
+      .overrideProvider(TEXT_GENERATION_PORT)
+      .useValue({ generate } satisfies TextGenerationPort)
       .compile();
 
     app = moduleFixture.createNestApplication<INestApplication<Server>>();
@@ -31,6 +44,7 @@ describe.each([
   });
 
   afterAll(async () => {
+    expect(generate).not.toHaveBeenCalled();
     await app?.close();
   });
 

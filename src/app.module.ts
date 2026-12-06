@@ -2,8 +2,11 @@ import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { validateEnvironment } from './config/environment';
 import { HealthModule } from './modules/health/health.module';
+import { ChatModule } from './modules/chat/chat.module';
 
-/** Composition root: validates startup configuration and registers liveness routes. */
+/** Composition root: validates configuration and registers liveness and chat.
+ * @see docs/architecture/overview.md
+ */
 @Module({
   imports: [
     ConfigModule.forRoot({
@@ -11,6 +14,7 @@ import { HealthModule } from './modules/health/health.module';
       skipProcessEnv: true,
     }),
     HealthModule,
+    ChatModule,
   ],
 })
 export class AppModule {}

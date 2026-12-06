@@ -1,86 +1,118 @@
 # Health & Beauty AI Assistant — Backend
 
-Phase 1 implements a small NestJS application with validated startup configuration
-and one liveness endpoint. The Vue 3/TypeScript frontend lives in a separate
-repository. Chat and AI behavior are not implemented yet.
+Phase 2A adds one stateless, non-streaming Groq chat request to the NestJS
+foundation. `POST /api/chat/message` accepts one message and returns one answer;
+`GET /api/health` remains a lightweight liveness check. The Vue frontend lives in
+a separate repository and has not been changed.
+
+**Local educational prototype only. Public deployment is not permitted yet.**
+The server binds to `127.0.0.1`. Medical safety, topic enforcement and injection
+resistance have not been evaluated. Before public exposure, implement abuse
+prevention, request/concurrency quotas, privacy controls and evaluated safety.
+CORS provides none of those protections.
 
 ## Prerequisites and versions
 
-Use Node.js 22.15.0 or a newer 22.x release, and npm 10.9.2 or a newer 10.x release.
-Initialization was verified with Node.js 22.15.0 and npm 10.9.2.
+Use Node.js 22.15.0 or a newer 22.x release and npm 10.9.2 or a newer 10.x release.
+Checks were run with Node.js 22.15.0 and npm 10.9.2.
 
 | Component                                   | Installed version        |
 | ------------------------------------------- | ------------------------ |
 | NestJS common/core/platform-express/testing | 11.2.12                  |
 | Nest CLI / schematics                       | 11.0.24 / 11.1.0         |
 | `@nestjs/config`                            | 4.0.4                    |
+| `openai` (Groq protocol client)             | 7.65.0                   |
+| `class-validator` / `class-transformer`     | 0.15.1 / 0.5.1           |
 | TypeScript                                  | 5.9.3                    |
 | ESLint / typescript-eslint                  | 9.39.5 / 8.74.0          |
 | Prettier                                    | 3.10.1                   |
 | Jest / ts-jest / Supertest                  | 30.5.2 / 29.4.15 / 7.3.2 |
 
 Direct dependencies are pinned in [package.json](package.json); npm's
-[lockfile](package-lock.json) fixes the transitive dependency graph. Nest CLI 11
-provided the standard TypeScript, ESLint, Prettier and Jest foundation. See the
-[toolchain decision](docs/adr/001-foundation-toolchain.md) for compatibility details.
-No globally installed Nest CLI is required.
+[lockfile](package-lock.json) fixes the transitive graph. Existing tooling was
+retained; see the [toolchain decision](docs/adr/001-foundation-toolchain.md).
+No global Nest CLI is required. OpenAI SDK 7.65.0 requires Node >=22.
 
-## Install and run
-
-From the repository root:
+## Install, configure and run
 
 ```sh
 npm ci
-npm run start:dev
-```
-
-The server defaults to port 3000. In another terminal:
-
-```sh
-curl -i http://localhost:3000/api/health
-```
-
-Expect HTTP 200, JSON content type and `{"status":"ok"}`. See the canonical
-[health API contract](docs/api/health.md) for CORS, errors and limitations.
-
-For a compiled local run:
-
-```sh
-npm run build
-npm run start:prod
-```
-
-Stop the process with Ctrl+C. `npm run start` compiles and runs once;
-`npm run start:dev` rebuilds on source changes.
-
-## Environment configuration
-
-A `.env` file is optional. To customize settings, copy the safe example if you do
-not already have a local file:
-
-```sh
 cp -n .env.example .env
 ```
 
-| Variable          | Default                            | Validation and behavior                                                                                                                            |
-| ----------------- | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `PORT`            | `3000` when absent                 | Decimal digits representing an integer from 1 to 65535; empty, signed, fractional, exponential and whitespace-padded values fail startup.          |
-| `FRONTEND_ORIGIN` | CORS disabled when absent or empty | One exact serialized HTTP(S) origin, for example `http://localhost:5173`. No trailing slash, path, credentials, query, fragment, wildcard or list. |
+Create a key in [Groq Console](https://console.groq.com/keys) and replace the
+placeholder in your local `.env`. A Groq account and network access to Groq are
+required for real generation. This backend uses **Groq inference** through the
+`openai` npm SDK with a fixed Groq URL; it does not call the OpenAI inference
+service. A ChatGPT subscription does not configure this Groq account or its quota.
 
-Origins must use their canonical URL form: lowercase scheme/hostname and no
-explicit default port (`http://localhost`, not `http://localhost:80`). A different
-scheme, host or non-default port is a different origin. Credentials are disabled.
-For local Vue development, uncomment `FRONTEND_ORIGIN=http://localhost:5173` in
-`.env` if that is the frontend's actual origin.
+The sole approved model is `openai/gpt-oss-20b`. Its `openai/` prefix identifies
+the open-weight model, not the hosting provider. On 2026-11-27 it was verified in
+the [Groq production catalog](https://console.groq.com/docs/models),
+[model page](https://console.groq.com/docs/model/openai/gpt-oss-20b) and
+[API reference](https://console.groq.com/docs/api-reference). The catalog now labels
+the Llama models Enterprise, so older examples are not evidence of free access.
 
-`ConfigModule` reads `.env` from the working directory; existing process
-environment variables take precedence. Run commands from the repository root.
-[Validation](src/config/environment.ts) runs before listening. Invalid values
-produce an error naming the setting, without echoing its value. An occupied port
-also prevents startup. Restart after changing configuration.
+Check your organization's model permissions and
+[Limits page](https://console.groq.com/settings/limits) before enabling requests.
+For manual discovery, Groq documents authenticated `GET /openai/v1/models`; a
+listing does not establish remaining quota. The app performs no discovery or
+inference at startup. Changing models requires reviewing the server allowlist and
+adapter parameters. No account access, quota or live model behavior was verified.
 
-Real `.env` files are ignored by Git; `.env.example` remains eligible for tracking.
-No API keys, database configuration or external services are needed in this phase.
+```sh
+npm run start:dev
+```
+
+In another terminal, liveness performs no provider call:
+
+```sh
+curl -i http://127.0.0.1:3000/api/health
+```
+
+Expect HTTP 200 and `{"status":"ok"}`. After configuring Groq, this **optional,
+manual command sends one real request and may consume quota or incur cost**:
+
+```sh
+curl -i http://127.0.0.1:3000/api/chat/message \
+  -H 'Content-Type: application/json' \
+  -d '{"message":"What is a moisturizer?"}'
+```
+
+A successful response is HTTP 200 with `{"answer":"..."}`; the actual text varies.
+Examples and fixtures are synthetic. No live smoke test runs automatically.
+An agent must obtain explicit authorization before running even one such request.
+
+For a compiled **local** run, use `npm run build` then `npm run start:prod`.
+The script name does not imply approval for public deployment. Stop with Ctrl+C.
+
+## Environment configuration
+
+| Variable                 | Default                            | Validation                                                            |
+| ------------------------ | ---------------------------------- | --------------------------------------------------------------------- |
+| `PORT`                   | `3000` when absent                 | Decimal integer 1..65535.                                             |
+| `FRONTEND_ORIGIN`        | CORS disabled when absent or empty | One exact serialized HTTP(S) origin.                                  |
+| `GROQ_API_KEY`           | Required                           | Nonempty string without whitespace. Never logged.                     |
+| `GROQ_MODEL`             | Required                           | Exactly `openai/gpt-oss-20b`; no arbitrary IDs or URLs.               |
+| `GROQ_TIMEOUT_MS`        | `20000`                            | Decimal integer 1000..60000 milliseconds.                             |
+| `GROQ_MAX_OUTPUT_TOKENS` | `512`                              | Decimal integer 1..2048 completion tokens, including model reasoning. |
+
+Numeric settings reject empty, signed, fractional, exponential and whitespace-padded
+values. Invalid configuration fails before listening and names only the setting.
+A syntactically valid key is not proof of valid credentials; startup never probes
+Groq. The checked-in key is a placeholder and cannot generate real answers.
+
+Origins must use canonical form: e.g. `http://localhost:5173`, without trailing
+slash, path, credentials, query, fragment, wildcard or list. Explicit default
+ports and uppercase hostnames are rejected. Scheme/host/port must match exactly.
+Credentials remain disabled. Uncomment the example origin only if it matches the
+actual local frontend. These existing CORS rules are unchanged.
+
+`ConfigModule` reads `.env` from the working directory; process environment takes
+precedence. Run from the repository root. Restart after changes. Real `.env`
+files remain ignored; no local secrets are created by this implementation.
+Required Groq settings now apply to the whole runtime, including startup for
+health, although a health request itself never calls Groq.
 
 ## Checks
 
@@ -93,39 +125,38 @@ npm run test:e2e -- --runInBand
 npm run build
 ```
 
-`npm test` runs the unit suite; `npm run test:watch` reruns it on changes and
-`npm run test:cov` collects coverage. `npm run test:ci` is a deterministic single
-process unit-test command, not a CI pipeline. E2E tests use local HTTP sockets;
-restricted sandboxes may require permission to bind a local port. No tests call
-external APIs.
+Unit tests use fake ports and a mocked SDK. E2E tests use the actual Nest pipeline,
+override `TEXT_GENERATION_PORT`, set synthetic configuration before importing
+`AppModule`, and block external fetches. No real key, `.env`, database or external
+API is needed. A separate bootstrap test constructs the real adapter, calls only
+health, and verifies zero external fetches. Bootstrap and E2E both call [configureApp](src/configure-app.ts).
+Local socket/Watchman access can require sandbox permission.
 
-Use `npm run format` or `npm run lint:fix` to apply formatting/lint fixes. The
-check commands do not rewrite source files. Existing agent instruction files are
-excluded from formatting so that their contents remain intact.
+`npm test`, `test:watch` and `test:cov` remain available. `npm run format` and
+`npm run lint:fix` rewrite files; check commands do not. Agent instructions remain
+excluded from formatting. The original `PORT=null` validator/test mismatch is
+fixed: only an absent port receives a default.
 
-Tests cover environment boundaries in
-[environment.spec.ts](src/config/environment.spec.ts) and real Nest HTTP routing,
-the `/api` prefix and CORS in [health.e2e-spec.ts](test/health.e2e-spec.ts).
-The HTTP suite overrides configuration lookups for its two CORS scenarios after
-loading the real `AppModule`; any local startup configuration must still be valid.
-Both bootstrap and E2E tests call [configureApp](src/configure-app.ts).
+The 2026-11-26 dependency audit recorded zero production vulnerabilities and 19
+moderate development-tool findings in Nest CLI/Jest `glob`/`minimatch` chains.
+The Phase 2A installation also reported 19 moderate findings. No forced toolchain
+upgrade or transitive override was applied; this is not a fresh full audit result.
 
-Dependency audit on 2026-11-26: `npm audit --omit=dev` reported zero vulnerabilities.
-The full `npm audit` reported 19 moderate findings in development-tool dependency
-chains (`glob`/`minimatch` under Nest CLI and Jest). npm proposes major toolchain
-changes for complete remediation; no forced upgrades or transitive overrides
-were applied. Installation also reports deprecations for ESLint 9, `glob` 10 and
-`node-abort-controller`. These are known tooling limitations, not passing checks.
+## Documentation and next steps
 
-## Documentation and next step
-
-- [Architecture and module responsibilities](docs/architecture/overview.md)
-- [NestJS foundation learning guide](docs/learning/nestjs-foundation.md)
-- [Health API contract](docs/api/health.md)
-- [Toolchain decision](docs/adr/001-foundation-toolchain.md)
+- [Chat API: exact input, output and error contracts](docs/api/chat.md)
+- [Architecture, DI and port ownership](docs/architecture/overview.md)
+- [LLM integration learning guide and DI exercise](docs/learning/llm-integration.md)
+- [NestJS foundation](docs/learning/nestjs-foundation.md)
+- [TypeScript configuration explained](docs/learning/typescript-configuration.md)
+- [Health API](docs/api/health.md)
 - [Agent instructions](AGENTS.md) and [documentation guidelines](docs/agent/documentation-guidelines.md)
 
-Liveness only proves that this process can answer a lightweight HTTP request.
-There is no readiness endpoint, persistence, authentication, LLM integration or
-medical safety implementation. The next separately scoped task is one
-non-streaming LLM integration with an application-owned port and one provider.
+No history, persistence, streaming, authentication, quota subsystem, classifier,
+tools or RAG is implemented. Backend statelessness does not imply zero retention
+by Groq. Prompts and SDK payloads are not logged; usage is not reported or estimated.
+Timeouts do not prove that upstream generation stopped, and retries are disabled.
+
+Separately scoped next tasks: connect the frontend to this REST contract, add a
+bounded Gemini adapter with its own verification, then implement and evaluate
+topic/safety guardrails and bounded dialogue context. None is started here.
