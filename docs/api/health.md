@@ -2,7 +2,7 @@
 
 ## Status and request
 
-Implemented in Phase 1 by
+Implemented in Phase 1 and preserved in Phase 2A by
 [HealthController](../../src/modules/health/health.controller.ts).
 
 ```http
@@ -58,8 +58,13 @@ route remains. For example, `GET /health` returns:
 Invalid startup configuration prevents listening; it does not yield an HTTP
 validation response. A stopped process or failed port binding produces a
 connection failure rather than a health status. The controller has no
-dependency-related 503 path and does not claim that future LLM or database
+dependency-related 503 path and does not claim that Groq or future database
 operations are available.
+
+Phase 2A requires validated Groq settings for startup and binds to `127.0.0.1`.
+Client construction and this endpoint make no provider calls; invalid account
+credentials or exhausted quota do not change a running health response.
+See [runtime configuration](../../README.md#environment-configuration).
 
 ## Verification
 

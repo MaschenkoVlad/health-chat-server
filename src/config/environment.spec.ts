@@ -1,8 +1,23 @@
-import { validateEnvironment } from './environment';
+import {
+  APPROVED_GROQ_MODEL,
+  validateEnvironment as validate,
+} from './environment';
+
+const fakeGroq = {
+  GROQ_API_KEY: 'synthetic-test-key',
+  GROQ_MODEL: APPROVED_GROQ_MODEL,
+};
+const validateEnvironment = (values: Record<string, unknown>) =>
+  validate({ ...fakeGroq, ...values });
 
 describe('validateEnvironment', () => {
   it('uses port 3000 and disables CORS when optional settings are absent', () => {
-    expect(validateEnvironment({})).toEqual({ PORT: 3000 });
+    expect(validateEnvironment({})).toEqual({
+      PORT: 3000,
+      ...fakeGroq,
+      GROQ_TIMEOUT_MS: 20000,
+      GROQ_MAX_OUTPUT_TOKENS: 512,
+    });
   });
 
   it.each(['1', '3000', '65535'])('accepts port %s as a number', (PORT) => {
@@ -29,9 +44,9 @@ describe('validateEnvironment', () => {
   });
 
   it('treats an empty frontend origin as disabled', () => {
-    expect(validateEnvironment({ FRONTEND_ORIGIN: '' })).toEqual({
-      PORT: 3000,
-    });
+    expect(
+      validateEnvironment({ FRONTEND_ORIGIN: '' }).FRONTEND_ORIGIN,
+    ).toBeUndefined();
   });
 
   it.each([
@@ -66,5 +81,49 @@ describe('validateEnvironment', () => {
     expect(() => validateEnvironment({ FRONTEND_ORIGIN })).toThrow(
       /^FRONTEND_ORIGIN must be one exact HTTP\(S\) origin/,
     );
+  });
+
+  it.each([undefined, null, '', ' ', ' padded ', 'key\nvalue', 123])(
+    'rejects missing/invalid key %p without echoing it',
+    (GROQ_API_KEY) => {
+      expect(() => validateEnvironment({ GROQ_API_KEY })).toThrow(
+        'GROQ_API_KEY is required and must not contain whitespace.',
+      );
+    },
+  );
+
+  it.each([
+    undefined,
+    null,
+    '',
+    'unverified-model',
+    'https://example.invalid',
+    ' openai/gpt-oss-20b',
+  ])('rejects unapproved model %p', (GROQ_MODEL) => {
+    expect(() => validateEnvironment({ GROQ_MODEL })).toThrow(
+      `GROQ_MODEL must be ${APPROVED_GROQ_MODEL}.`,
+    );
+  });
+
+  describe.each([
+    { key: 'GROQ_TIMEOUT_MS', min: 1000, max: 60000 },
+    { key: 'GROQ_MAX_OUTPUT_TOKENS', min: 1, max: 2048 },
+  ] as const)('$key bounds', ({ key, min, max }) => {
+    it.each([min, max])('accepts boundary %i', (value) => {
+      expect(validateEnvironment({ [key]: String(value) })[key]).toBe(value);
+    });
+    it.each(['', ' ', '0', '-1', '1.5', '1e3', ' 1000 ', null, 1000])(
+      'rejects malformed value %p',
+      (value) => {
+        expect(() => validateEnvironment({ [key]: value })).toThrow(key);
+      },
+    );
+    it('rejects values outside the range', () => {
+      for (const value of [min - 1, max + 1]) {
+        expect(() => validateEnvironment({ [key]: String(value) })).toThrow(
+          key,
+        );
+      }
+    });
   });
 });

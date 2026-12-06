@@ -3,7 +3,7 @@
 ## Learning objective
 
 Trace startup and one HTTP request, explain how Nest wires modules and providers,
-and identify where the first LLM use case will fit. This guide describes NestJS
+and identify how the LLM use case fits into the application. This guide describes NestJS
 11 and `@nestjs/config` 4; source and exact versions are linked from the
 [README](../../README.md).
 
@@ -76,20 +76,21 @@ With no `"type": "module"` in the package, the current source emits CommonJS.
 Full `strict` mode adds compiler checks; it does not replace runtime validation.
 Node type declarations use major 22 to match the runtime.
 
-## Planned next step: an application-owned LLM port
+For a setting-by-setting explanation with examples, see
+[TypeScript configuration](typescript-configuration.md).
 
-In a separately requested phase, start with one non-streaming provider. A plain
-TypeScript Chat use case will own the minimal text-generation interface. A
-Gemini or Groq adapter will implement that interface and translate SDK data/errors
-at the boundary. The use case depends on the port, not the SDK or adapter class.
+## Implemented extension: an application-owned LLM port
 
-Interfaces disappear when TypeScript compiles. Nest therefore needs an exported
-runtime token, such as a `Symbol`, to associate an interface port with its adapter.
-A module can register the adapter under that token with `useClass`, then use a
-factory to construct the use case with the resolved port. A use-case unit test
-will pass a mock port directly. This is the purpose of Ports & Adapters here:
-business orchestration can be understood and tested without a real provider.
-No port, SDK, use case or placeholder layer is implemented yet.
+Phase 2A implements a plain TypeScript `SendMessageUseCase`, `TextGenerationPort`
+and one Groq adapter. The use case depends on the port, not the SDK or adapter.
+A single runtime symbol and module factories wire them together. The
+[architecture guide](../architecture/overview.md#di-binding) explains interface
+erasure and DIP; the [LLM guide](llm-integration.md) includes a DI exercise.
+
+HTTP tests set synthetic Groq settings before importing `AppModule` and override
+the generation token. Shared HTTP setup now applies DTO validation and sanitized
+errors. Startup requires Groq configuration, but constructing the client and
+querying health make no external calls.
 
 ## Common mistakes and self-check
 
@@ -100,10 +101,11 @@ No port, SDK, use case or placeholder layer is implemented yet.
 - A valid `PORT` may still be occupied. Configuration validity does not guarantee
   that the operating system will let the server bind it.
 
-Try `PORT=4000 npm run start:dev`, then request `/api/health` on port 4000. Expect
+After the [Groq setup](../../README.md#install-configure-and-run), try
+`PORT=4000 npm run start:dev`, then request `/api/health` on port 4000. Expect
 the same JSON. Try `PORT=0 npm run start`; expect startup to fail. Explain why
 `GET /health` returns 404 and why a successful liveness check says nothing about a
-future provider quota.
+provider quota.
 
 ## Official references
 

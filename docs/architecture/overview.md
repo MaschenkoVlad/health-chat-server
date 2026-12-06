@@ -1,84 +1,118 @@
 # Architecture overview
 
-## Implemented: Phase 1
+## Implemented: Phase 2A
 
-This repository runs one NestJS process using the standard Express HTTP adapter.
-It is the foundation of a modular monolith: responsibilities are grouped into
-modules within one application, with one root `AppModule`. The Vue frontend is a
-separate project and shares only an HTTP contract with this backend.
+One NestJS process with Express forms a modular monolith. The Vue frontend is a
+separate repository, connected only by HTTP contracts. Health owns liveness;
+Chat owns single-message orchestration and the outbound generation contract.
+Groq is the only implemented provider.
 
-| File                                                                  | Responsibility                                                                                               |
-| --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| [main.ts](../../src/main.ts)                                          | Creates the application, applies shared HTTP settings and listens on the validated port.                     |
-| [app.module.ts](../../src/app.module.ts)                              | Composition root importing configured `ConfigModule` and `HealthModule`.                                     |
-| [environment.ts](../../src/config/environment.ts)                     | Converts and validates the two supported environment settings; rejects invalid configuration before startup. |
-| [configure-app.ts](../../src/configure-app.ts)                        | Sets `/api` and the optional exact-origin CORS policy. Shared with E2E tests.                                |
-| [health.module.ts](../../src/modules/health/health.module.ts)         | Registers the health controller; exports no providers.                                                       |
-| [health.controller.ts](../../src/modules/health/health.controller.ts) | Returns the static liveness response without external calls or storage.                                      |
+| File                                                                                              | Responsibility                                                              |
+| ------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| [main.ts](../../src/main.ts)                                                                      | Creates the app, applies shared HTTP setup, listens on `127.0.0.1`.         |
+| [app.module.ts](../../src/app.module.ts)                                                          | Root composition: configured `ConfigModule`, `HealthModule`, `ChatModule`.  |
+| [environment.ts](../../src/config/environment.ts)                                                 | Validates settings, one approved model, timeout/output budgets.             |
+| [configure-app.ts](../../src/configure-app.ts)                                                    | Shared `/api` prefix, DTO validation, safe error filter and exact CORS.     |
+| [request-error.filter.ts](../../src/http/request-error.filter.ts)                                 | Sanitizes parser/validation/unknown failures; preserves mapped HTTP errors. |
+| [health.controller.ts](../../src/modules/health/health.controller.ts)                             | Static liveness without dependencies or state.                              |
+| [chat.module.ts](../../src/modules/chat/chat.module.ts)                                           | Binds the port to Groq and constructs the use case using factories.         |
+| [chat.controller.ts](../../src/modules/chat/presentation/controllers/chat.controller.ts)          | Inbound HTTP adapter; maps application errors to HTTP.                      |
+| [send-message.dto.ts](../../src/modules/chat/presentation/dto/send-message.dto.ts)                | Trims and validates message shape and size.                                 |
+| [send-message.use-case.ts](../../src/modules/chat/application/use-cases/send-message.use-case.ts) | Plain TypeScript orchestration, server prompt plus user text.               |
+| [text-generation.port.ts](../../src/modules/chat/application/ports/text-generation.port.ts)       | Single outbound contract and runtime `Symbol`.                              |
+| [text-generation.error.ts](../../src/modules/chat/application/ports/text-generation.error.ts)     | Sanitized, provider-independent error categories.                           |
+| [health-beauty.prompt.ts](../../src/modules/chat/application/prompts/health-beauty.prompt.ts)     | Server-owned English prompt v1; behavior is not guaranteed.                 |
+| [groq.adapter.ts](../../src/modules/llm/adapters/groq.adapter.ts)                                 | SDK configuration, Groq request/result/error mapping.                       |
 
-Startup follows `main.ts → NestFactory.create(AppModule) → configuration
-validation/module composition → configureApp → listen`. The actual request flow
-is `HTTP adapter → /api prefix + health route → HealthController.getHealth → JSON
-response`. See the [canonical endpoint contract](../api/health.md).
+## Runtime flow and dependency direction
 
-`ConfigService` belongs to the imported `ConfigModule`; bootstrap obtains it from
-Nest's container through `app.get`. `skipProcessEnv: true` prevents lookups from
-falling back to unvalidated environment values after startup. It does not prevent
-process environment values from participating in initial validation.
+```mermaid
+flowchart LR
+  HTTP[POST /api/chat/message] --> DTO[ValidationPipe + DTO]
+  DTO --> Controller[ChatController]
+  Controller --> UseCase[SendMessageUseCase]
+  UseCase --> Port[TextGenerationPort]
+  Port --> Adapter[Injected GroqAdapter]
+  Adapter --> SDK[OpenAI SDK with Groq URL]
+  SDK --> API[Groq Chat Completions]
+```
 
-## Decisions and boundaries
+The diagram shows runtime calls. Source dependencies point inward: both use case
+and adapter import the application-owned port. The use case imports no adapter,
+NestJS, HTTP DTO or SDK. The adapter translates SDK types/errors before returning.
+HTTP status codes live in presentation, not in the core.
 
-Health has no business orchestration, so its controller needs no service, use
-case, port, repository or domain object. Configuration validation uses a small
-plain TypeScript function via `ConfigModule.forRoot({ validate })`; two settings
-do not justify another validation package. Global request DTO validation and
-OpenAPI generation will be introduced when actual request DTOs need them. The
-health contract is documented in Markdown now.
+The concrete `SendMessageUseCase.execute` method is the **inbound application
+boundary**; a second interface adds no useful seam. `ChatController` is its
+inbound adapter. `TextGenerationPort` is an **outbound port**, expressing a service
+the application needs. `GroqAdapter` is its outbound implementation. This applies
+the dependency inversion principle (DIP): orchestration depends on an abstraction
+it owns, rather than on the external API implementation.
 
-The CLI's compiler, build and Jest configuration is retained. Full TypeScript
-`strict` mode and stricter lint rules enforce the repository's typing policy.
-Node type declarations match runtime major 22. See the
-[toolchain ADR](../adr/001-foundation-toolchain.md).
+## DI binding
 
-CORS grants browser access only to the configured origin, without credentials.
-It is not authentication or an HTTP firewall: curl and other non-browser clients
-can still call this public endpoint. There is no user identity, conversation
-storage or custom request-body logging in Phase 1. The endpoint does not accept
-chat messages or provide medical advice.
+TypeScript interfaces disappear during compilation. Nest cannot use
+`TextGenerationPort` as a runtime lookup key. The single exported
+`TEXT_GENERATION_PORT` symbol survives compilation. `ChatModule` registers:
 
-## Planned: pragmatic Ports & Adapters
+1. `provide: TEXT_GENERATION_PORT`, injecting `ConfigService` into a `useFactory`
+   that constructs `GroqAdapter` with validated settings.
+2. `provide: SendMessageUseCase`, injecting that symbol into a `useFactory` that
+   constructs the plain use case.
+3. `ChatController`, which receives the use-case class through constructor DI.
 
-The following boundaries describe future work; their modules and contracts are
-not implemented:
+Only composition selects the concrete adapter. There is no registry, service
+locator, circular import, duplicate contract or empty LLM module. The adapter
+directory contains real infrastructure without requiring its own Nest module.
+Chat exports no providers because no other module needs them.
 
-| Boundary           | Future responsibility and dependency rule                                                                                                                                               |
-| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Presentation       | Parse/validate HTTP DTOs and map application results/errors to HTTP.                                                                                                                    |
-| Chat application   | Own a plain TypeScript `SendMessage` use case and its minimal outbound LLM contract. No provider SDK, Prisma, HTTP request/response types or Nest HTTP exceptions.                      |
-| LLM infrastructure | Implement the application-owned contract using Gemini (`@google/genai`) or Groq (`openai` with the Groq base URL), one integration at a time. Keep SDK types/errors inside the adapter. |
-| Domain, if needed  | Framework-independent policies and invariants when real behavior justifies them.                                                                                                        |
-| Nest modules       | Wire adapters to application ports using runtime tokens and factory/class providers. Core logic must not import composition modules.                                                    |
-| Persistence, later | PostgreSQL and Prisma behind application-owned repository contracts; Prisma types stay inside infrastructure.                                                                           |
+Unit tests instantiate the use case with a fake port. HTTP tests use
+`overrideProvider(TEXT_GENERATION_PORT).useValue(fake)` before compilation, so the
+real adapter factory is replaced. See [chat.e2e-spec.ts](../../test/chat.e2e-spec.ts)
+and the [DI exercise](../learning/llm-integration.md#self-check).
 
-The planned runtime call flow is `controller → SendMessage → LLM port → selected
-adapter → provider SDK`. Source dependencies point inward: both the use case and
-adapter depend on the application-owned port; the use case never imports the
-adapter. The composition root makes the concrete choice.
+## Startup, lifecycle and security
 
-A TypeScript interface disappears at runtime. When the first port exists, define
-one exported `Symbol` alongside its contract, register the adapter under that
-token, and inject it into a use-case factory. Unit tests can then pass a mock port
-directly to the plain TypeScript use case. There are no such tokens or empty
-architecture layers yet.
+Startup is `main → NestFactory.create(AppModule) → configuration validation/module
+composition → configureApp → listen`. Client construction makes no provider call.
+`skipProcessEnv: true` prevents later lookups from falling back to unvalidated
+environment values; initial validation still includes process values.
+`ChatModule` imports `ConfigModule` for the shared configuration provider.
 
-## Verification and limits
+Health remains dependency-free liveness, not Groq readiness. Startup requires
+Groq settings even when only health is queried. HTTP contracts are canonical in
+[chat](../api/chat.md) and [health](../api/health.md); Markdown fulfills this phase's
+contract needs without adding Swagger tooling.
 
-[Configuration unit tests](../../src/config/environment.spec.ts) exercise valid
-boundaries and malformed settings. [HTTP tests](../../test/health.e2e-spec.ts)
-exercise the real module graph with controlled configuration lookups and the same
-HTTP setup function as production. They verify routing, JSON and browser access
-headers; they do not prove readiness for a future database or provider.
+The singleton use case and adapter retain dependencies/configuration, never
+messages. Content exists transiently during generation; no history, database or
+raw-content logs exist. SDK logging is explicitly disabled even if `OPENAI_LOG`
+is set externally. Errors are reconstructed without raw causes, bodies or headers.
+The global filter also suppresses raw parser and unknown exception logging.
+No metrics or token accounting are claimed.
 
-The [README](../../README.md#checks) lists reproducible checks. The
-[learning guide](../learning/nestjs-foundation.md) explains Nest's mechanisms and
-the next small integration task.
+The app is loopback-only and must not be publicly deployed yet. CORS is unchanged
+and is neither authorization nor rate limiting. Tests of role separation do not
+prove medical safety or prompt-injection resistance. See the
+[safety limits](../learning/llm-integration.md#safety-and-privacy-limits).
+
+## Verification and planned work
+
+[Configuration tests](../../src/config/environment.spec.ts),
+[use-case tests](../../src/modules/chat/application/use-cases/send-message.use-case.spec.ts),
+[mocked adapter tests](../../src/modules/llm/adapters/groq.adapter.spec.ts), and
+[HTTP tests](../../test/chat.e2e-spec.ts) cover these boundaries.
+[Health tests](../../test/health.e2e-spec.ts) preserve liveness, prefix and CORS.
+All use synthetic data and make no real provider calls.
+
+The [bootstrap test](../../test/bootstrap.e2e-spec.ts) also exercises the real
+adapter factory with fake credentials and blocked external fetches; construction
+and health must make no provider request. A raw body shape check precedes standard
+DTO transformation so reserved extra keys are rejected consistently.
+
+Gemini, streaming, classification/output safety checks, context, persistence/auth,
+sync, tools and RAG remain planned. A Gemini adapter can implement the same text
+port; composition and configuration will change while the use case stays intact.
+Model behavior/capabilities still need independent verification. No silent
+fallback is authorized. The [foundation ADR](../adr/001-foundation-toolchain.md)
+remains unchanged history.

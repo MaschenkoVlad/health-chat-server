@@ -1,7 +1,7 @@
 {
   "name": "health-chat-server",
   "version": "0.0.1",
-  "description": "Educational Health & Beauty AI Assistant backend — Phase 1 foundation",
+  "description": "Educational Health & Beauty AI Assistant backend — Phase 2A Groq chat",
   "author": "",
   "private": true,
   "license": "UNLICENSED",
@@ -33,6 +33,9 @@
     "@nestjs/config": "4.0.4",
     "@nestjs/core": "11.2.12",
     "@nestjs/platform-express": "11.2.12",
+    "class-transformer": "0.5.1",
+    "class-validator": "0.15.1",
+    "openai": "7.65.0",
     "reflect-metadata": "0.2.2",
     "rxjs": "7.8.2"
   },
