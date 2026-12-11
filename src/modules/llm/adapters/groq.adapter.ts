@@ -1,17 +1,12 @@
 import OpenAI from 'openai';
 import type { ChatCompletionCreateParamsNonStreaming } from 'openai/resources/chat/completions';
-import type { AppEnvironment } from '../../../config/environment';
+import type { GroqConfiguration } from '../../../config/environment';
 import { TextGenerationError } from '../../chat/application/ports/text-generation.error';
 import type {
   TextGenerationPort,
   TextGenerationRequest,
   TextGenerationResult,
 } from '../../chat/application/ports/text-generation.port';
-
-type GroqConfiguration = Pick<
-  AppEnvironment,
-  'GROQ_API_KEY' | 'GROQ_MODEL' | 'GROQ_TIMEOUT_MS' | 'GROQ_MAX_OUTPUT_TOKENS'
->;
 
 /** Groq-only outbound adapter. SDK objects and failures stay inside this boundary.
  * @remarks Construction makes no network request. Automatic retries and SDK logs are disabled.
@@ -58,6 +53,13 @@ export class GroqAdapter implements TextGenerationPort {
     try {
       const response = await this.client.chat.completions.create(parameters);
       const choice = response?.choices?.[0];
+      // A structured filter signal is distinct from malformed or truncated output.
+      if (
+        response?.choices?.length === 1 &&
+        choice?.finish_reason === 'content_filter'
+      ) {
+        return { blocked: true };
+      }
       const message = choice?.message;
       const text = message?.content;
       if (

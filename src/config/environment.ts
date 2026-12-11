@@ -1,18 +1,35 @@
-/** The only model verified for this phase; changes require adapter review.
+/** The only Groq model verified for this phase; changes require adapter review.
  * @see docs/learning/llm-integration.md
  */
 export const APPROVED_GROQ_MODEL = 'openai/gpt-oss-20b';
-
-/** Validated startup settings. Never serialize this object: it contains a key.
- * @see README.md
+/** Verified text model; account access must be checked separately.
+ * @see docs/learning/multi-provider-llm.md
  */
-export interface AppEnvironment {
-  PORT: number;
-  FRONTEND_ORIGIN?: string;
+export const APPROVED_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+
+/** Complete provider settings, available only after startup validation. */
+export interface GroqConfiguration {
   GROQ_API_KEY: string;
   GROQ_MODEL: typeof APPROVED_GROQ_MODEL;
   GROQ_TIMEOUT_MS: number;
   GROQ_MAX_OUTPUT_TOKENS: number;
+}
+
+/** Gemini Developer API settings; never serialize credentials. */
+export interface GeminiConfiguration {
+  GEMINI_API_KEY: string;
+  GEMINI_MODEL: typeof APPROVED_GEMINI_MODEL;
+  GEMINI_TIMEOUT_MS: number;
+  GEMINI_MAX_OUTPUT_TOKENS: number;
+}
+
+/** Validated startup settings. Never serialize this object: it contains a key.
+ * @see README.md
+ */
+export interface AppEnvironment
+  extends Partial<GroqConfiguration>, Partial<GeminiConfiguration> {
+  PORT: number;
+  FRONTEND_ORIGIN?: string;
 }
 
 /** Validates configuration before listening, without contacting any provider.
@@ -32,35 +49,56 @@ export function validateEnvironment(
     throw new Error('PORT must be a decimal integer between 1 and 65535.');
   }
 
-  const apiKey = environment.GROQ_API_KEY;
-  if (typeof apiKey !== 'string' || !apiKey || /\s/.test(apiKey)) {
-    throw new Error(
-      'GROQ_API_KEY is required and must not contain whitespace.',
-    );
-  }
-  if (environment.GROQ_MODEL !== APPROVED_GROQ_MODEL) {
-    throw new Error(`GROQ_MODEL must be ${APPROVED_GROQ_MODEL}.`);
-  }
-
-  const validated: AppEnvironment = {
-    PORT: port,
-    GROQ_API_KEY: apiKey,
-    GROQ_MODEL: APPROVED_GROQ_MODEL,
-    GROQ_TIMEOUT_MS: boundedInteger(
+  const validated: AppEnvironment = { PORT: port };
+  // Any setting opts a provider into validation, including an empty value.
+  // To disable it, remove all four settings; partial configuration is an error.
+  if (providerConfigured(environment, 'GROQ')) {
+    validated.GROQ_API_KEY = providerKey(environment, 'GROQ_API_KEY');
+    if (environment.GROQ_MODEL !== APPROVED_GROQ_MODEL) {
+      throw new Error(`GROQ_MODEL must be ${APPROVED_GROQ_MODEL}.`);
+    }
+    validated.GROQ_MODEL = APPROVED_GROQ_MODEL;
+    validated.GROQ_TIMEOUT_MS = boundedInteger(
       environment,
       'GROQ_TIMEOUT_MS',
       20000,
       1000,
       60000,
-    ),
-    GROQ_MAX_OUTPUT_TOKENS: boundedInteger(
+    );
+    validated.GROQ_MAX_OUTPUT_TOKENS = boundedInteger(
       environment,
       'GROQ_MAX_OUTPUT_TOKENS',
       512,
       1,
       2048,
-    ),
-  };
+    );
+  }
+  if (providerConfigured(environment, 'GEMINI')) {
+    validated.GEMINI_API_KEY = providerKey(environment, 'GEMINI_API_KEY');
+    if (environment.GEMINI_MODEL !== APPROVED_GEMINI_MODEL) {
+      throw new Error(`GEMINI_MODEL must be ${APPROVED_GEMINI_MODEL}.`);
+    }
+    validated.GEMINI_MODEL = APPROVED_GEMINI_MODEL;
+    validated.GEMINI_TIMEOUT_MS = boundedInteger(
+      environment,
+      'GEMINI_TIMEOUT_MS',
+      20000,
+      1000,
+      60000,
+    );
+    validated.GEMINI_MAX_OUTPUT_TOKENS = boundedInteger(
+      environment,
+      'GEMINI_MAX_OUTPUT_TOKENS',
+      512,
+      1,
+      2048,
+    );
+  }
+  if (!validated.GROQ_API_KEY && !validated.GEMINI_API_KEY) {
+    throw new Error(
+      'Configure at least one provider: GROQ_API_KEY and GROQ_MODEL, or GEMINI_API_KEY and GEMINI_MODEL.',
+    );
+  }
 
   const origin = environment.FRONTEND_ORIGIN;
   if (origin === undefined || origin === '') {
@@ -90,6 +128,26 @@ export function validateEnvironment(
   }
 
   return { ...validated, FRONTEND_ORIGIN: origin };
+}
+
+function providerConfigured(
+  environment: Record<string, unknown>,
+  prefix: string,
+): boolean {
+  return ['API_KEY', 'MODEL', 'TIMEOUT_MS', 'MAX_OUTPUT_TOKENS'].some(
+    (suffix) => environment[`${prefix}_${suffix}`] !== undefined,
+  );
+}
+
+function providerKey(
+  environment: Record<string, unknown>,
+  key: string,
+): string {
+  const value = environment[key];
+  if (typeof value !== 'string' || !value || /\s/.test(value)) {
+    throw new Error(`${key} is required and must not contain whitespace.`);
+  }
+  return value;
 }
 
 function boundedInteger(

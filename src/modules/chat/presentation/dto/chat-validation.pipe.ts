@@ -32,7 +32,9 @@ export class ChatValidationPipe extends ValidationPipe {
       (typeof value !== 'object' ||
         value === null ||
         Array.isArray(value) ||
-        Object.keys(value).length !== 1 ||
+        Object.keys(value).some(
+          (key) => key !== 'message' && key !== 'modelId',
+        ) ||
         !Object.hasOwn(value, 'message'))
     ) {
       throw new BadRequestException();

@@ -1,9 +1,3 @@
-/** Runtime key for the application-owned outbound port; interfaces are erased.
- * @see src/modules/chat/chat.module.ts
- * @see docs/architecture/overview.md
- */
-export const TEXT_GENERATION_PORT = Symbol('TEXT_GENERATION_PORT');
-
 /** Privileged instructions and untrusted user content must remain separate.
  * @see docs/api/chat.md
  */
@@ -12,12 +6,12 @@ export interface TextGenerationRequest {
   readonly userMessage: string;
 }
 
-/** A complete, nonempty answer; provider metadata never crosses this boundary.
+/** Completed text or an explicitly identified provider policy block.
+ * Provider metadata and potentially blocked partial text never cross this boundary.
  * @see docs/api/chat.md
  */
-export interface TextGenerationResult {
-  readonly text: string;
-}
+export type TextGenerationResult =
+  { readonly text: string } | { readonly blocked: true };
 
 /** Single-turn text generation owned by Chat, implemented by infrastructure.
  * @remarks Adapters normalize failures to TextGenerationError. No retries or history.

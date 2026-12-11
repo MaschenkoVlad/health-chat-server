@@ -1,3 +1,5 @@
+import { MODEL_REGISTRY } from '../src/modules/chat/application/ports/model-registry.port';
+import { ConfiguredModelRegistry } from '../src/modules/llm/configured-model-registry';
 import type { INestApplication } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
@@ -7,10 +9,7 @@ import { AppModule } from '../src/app.module';
 import type { AppEnvironment } from '../src/config/environment';
 import { validateEnvironment } from '../src/config/environment';
 import { configureApp } from '../src/configure-app';
-import {
-  TEXT_GENERATION_PORT,
-  type TextGenerationPort,
-} from '../src/modules/chat/application/ports/text-generation.port';
+import { type TextGenerationPort } from '../src/modules/chat/application/ports/text-generation.port';
 
 describe.each([
   { name: 'CORS disabled', origin: undefined },
@@ -33,8 +32,15 @@ describe.each([
     })
       .overrideProvider(ConfigService)
       .useValue({ get: (key: keyof AppEnvironment) => environment[key] })
-      .overrideProvider(TEXT_GENERATION_PORT)
-      .useValue({ generate } satisfies TextGenerationPort)
+      .overrideProvider(MODEL_REGISTRY)
+      .useValue(
+        new ConfiguredModelRegistry([
+          {
+            metadata: { id: 'groq-default', provider: 'groq', label: 'Groq' },
+            generator: { generate },
+          },
+        ]),
+      )
       .compile();
 
     app = moduleFixture.createNestApplication<INestApplication<Server>>();

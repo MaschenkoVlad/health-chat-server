@@ -81,15 +81,16 @@ For a setting-by-setting explanation with examples, see
 
 ## Implemented extension: an application-owned LLM port
 
-Phase 2A implements a plain TypeScript `SendMessageUseCase`, `TextGenerationPort`
-and one Groq adapter. The use case depends on the port, not the SDK or adapter.
+Phase 3 uses plain TypeScript message/catalog use cases, `ModelRegistryPort`,
+`TextGenerationPort` and Groq/Gemini adapters. Use cases depend on application
+contracts, not SDKs or adapters.
 A single runtime symbol and module factories wire them together. The
 [architecture guide](../architecture/overview.md#di-binding) explains interface
-erasure and DIP; the [LLM guide](llm-integration.md) includes a DI exercise.
+erasure and DIP; the [multi-provider guide](multi-provider-llm.md) includes a DI exercise.
 
-HTTP tests set synthetic Groq settings before importing `AppModule` and override
-the generation token. Shared HTTP setup now applies DTO validation and sanitized
-errors. Startup requires Groq configuration, but constructing the client and
+HTTP tests set synthetic provider settings before importing `AppModule` and
+override the registry token. Shared HTTP setup now applies DTO validation and sanitized
+errors. Startup requires at least one provider, but constructing clients and
 querying health make no external calls.
 
 ## Common mistakes and self-check
@@ -101,7 +102,7 @@ querying health make no external calls.
 - A valid `PORT` may still be occupied. Configuration validity does not guarantee
   that the operating system will let the server bind it.
 
-After the [Groq setup](../../README.md#install-configure-and-run), try
+After the [provider setup](../../README.md#install-configure-and-run), try
 `PORT=4000 npm run start:dev`, then request `/api/health` on port 4000. Expect
 the same JSON. Try `PORT=0 npm run start`; expect startup to fail. Explain why
 `GET /health` returns 404 and why a successful liveness check says nothing about a

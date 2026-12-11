@@ -1,118 +1,114 @@
 # Architecture overview
 
-## Implemented: Phase 2A
+## Implemented: Phase 3
 
-One NestJS process with Express forms a modular monolith. The Vue frontend is a
-separate repository, connected only by HTTP contracts. Health owns liveness;
-Chat owns single-message orchestration and the outbound generation contract.
-Groq is the only implemented provider.
+One NestJS/Express process is a modular monolith. The separate Vue frontend
+consumes the [chat](../api/chat.md) and [health](../api/health.md) HTTP contracts.
+Health owns liveness. Chat owns orchestration, safe catalog metadata and the
+provider-independent generation and registry ports. Groq and Gemini implement
+the same single-turn text capability. No history, streaming, database, auth,
+classifier, tools or RAG exists.
 
-| File                                                                                              | Responsibility                                                              |
-| ------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| [main.ts](../../src/main.ts)                                                                      | Creates the app, applies shared HTTP setup, listens on `127.0.0.1`.         |
-| [app.module.ts](../../src/app.module.ts)                                                          | Root composition: configured `ConfigModule`, `HealthModule`, `ChatModule`.  |
-| [environment.ts](../../src/config/environment.ts)                                                 | Validates settings, one approved model, timeout/output budgets.             |
-| [configure-app.ts](../../src/configure-app.ts)                                                    | Shared `/api` prefix, DTO validation, safe error filter and exact CORS.     |
-| [request-error.filter.ts](../../src/http/request-error.filter.ts)                                 | Sanitizes parser/validation/unknown failures; preserves mapped HTTP errors. |
-| [health.controller.ts](../../src/modules/health/health.controller.ts)                             | Static liveness without dependencies or state.                              |
-| [chat.module.ts](../../src/modules/chat/chat.module.ts)                                           | Binds the port to Groq and constructs the use case using factories.         |
-| [chat.controller.ts](../../src/modules/chat/presentation/controllers/chat.controller.ts)          | Inbound HTTP adapter; maps application errors to HTTP.                      |
-| [send-message.dto.ts](../../src/modules/chat/presentation/dto/send-message.dto.ts)                | Trims and validates message shape and size.                                 |
-| [send-message.use-case.ts](../../src/modules/chat/application/use-cases/send-message.use-case.ts) | Plain TypeScript orchestration, server prompt plus user text.               |
-| [text-generation.port.ts](../../src/modules/chat/application/ports/text-generation.port.ts)       | Single outbound contract and runtime `Symbol`.                              |
-| [text-generation.error.ts](../../src/modules/chat/application/ports/text-generation.error.ts)     | Sanitized, provider-independent error categories.                           |
-| [health-beauty.prompt.ts](../../src/modules/chat/application/prompts/health-beauty.prompt.ts)     | Server-owned English prompt v1; behavior is not guaranteed.                 |
-| [groq.adapter.ts](../../src/modules/llm/adapters/groq.adapter.ts)                                 | SDK configuration, Groq request/result/error mapping.                       |
+| File                                                                                                                                                                           | Responsibility                                                                            |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------- |
+| [main.ts](../../src/main.ts), [app.module.ts](../../src/app.module.ts)                                                                                                         | Bootstrap, configuration and module composition; loopback binding.                        |
+| [environment.ts](../../src/config/environment.ts)                                                                                                                              | Optional complete provider configurations, allowlisted vendor IDs, bounded budgets.       |
+| [configure-app.ts](../../src/configure-app.ts)                                                                                                                                 | Shared prefix, validation, exact CORS and safe error filter.                              |
+| [chat.module.ts](../../src/modules/chat/chat.module.ts)                                                                                                                        | Constructs enabled adapters and injects one registry into plain use cases.                |
+| [model-registry.port.ts](../../src/modules/chat/application/ports/model-registry.port.ts)                                                                                      | Application-owned resolver/catalog, metadata, runtime token and selection error.          |
+| [configured-model-registry.ts](../../src/modules/llm/configured-model-registry.ts)                                                                                             | Map of public aliases to already-constructed generators and safe metadata.                |
+| [text-generation.port.ts](../../src/modules/chat/application/ports/text-generation.port.ts)                                                                                    | Request and text/policy-block result; no SDK types.                                       |
+| [text-generation.error.ts](../../src/modules/chat/application/ports/text-generation.error.ts)                                                                                  | Sanitized failure categories, independent of HTTP.                                        |
+| [send-message.use-case.ts](../../src/modules/chat/application/use-cases/send-message.use-case.ts)                                                                              | Resolve alias, attach shared prompt, call one generator, map policy block to safe answer. |
+| [list-models.use-case.ts](../../src/modules/chat/application/use-cases/list-models.use-case.ts)                                                                                | Reads safe catalog from the same registry.                                                |
+| [chat.controller.ts](../../src/modules/chat/presentation/controllers/chat.controller.ts)                                                                                       | GET/POST HTTP boundary and application-error mapping.                                     |
+| [send-message.dto.ts](../../src/modules/chat/presentation/dto/send-message.dto.ts), [chat-validation.pipe.ts](../../src/modules/chat/presentation/dto/chat-validation.pipe.ts) | Strict body shape, trimming, size/type validation, optional but non-null modelId.         |
+| [groq.adapter.ts](../../src/modules/llm/adapters/groq.adapter.ts), [gemini.adapter.ts](../../src/modules/llm/adapters/gemini.adapter.ts)                                       | SDK requests, completion/policy/error normalization and deadlines.                        |
 
 ## Runtime flow and dependency direction
 
 ```mermaid
 flowchart LR
-  HTTP[POST /api/chat/message] --> DTO[ValidationPipe + DTO]
-  DTO --> Controller[ChatController]
-  Controller --> UseCase[SendMessageUseCase]
-  UseCase --> Port[TextGenerationPort]
-  Port --> Adapter[Injected GroqAdapter]
-  Adapter --> SDK[OpenAI SDK with Groq URL]
-  SDK --> API[Groq Chat Completions]
+  HTTP[POST message] --> Validation[DTO validation]
+  Validation --> Controller[ChatController]
+  Controller --> Send[SendMessageUseCase]
+  Send --> Registry[ModelRegistryPort]
+  Registry --> Generator[Selected TextGenerationPort]
+  Generator --> Groq[GroqAdapter / Chat Completions]
+  Generator --> Gemini[GeminiAdapter / generateContent]
+  GET[GET models] --> List[ListModelsUseCase]
+  List --> Registry
 ```
 
-The diagram shows runtime calls. Source dependencies point inward: both use case
-and adapter import the application-owned port. The use case imports no adapter,
-NestJS, HTTP DTO or SDK. The adapter translates SDK types/errors before returning.
-HTTP status codes live in presentation, not in the core.
-
-The concrete `SendMessageUseCase.execute` method is the **inbound application
-boundary**; a second interface adds no useful seam. `ChatController` is its
-inbound adapter. `TextGenerationPort` is an **outbound port**, expressing a service
-the application needs. `GroqAdapter` is its outbound implementation. This applies
-the dependency inversion principle (DIP): orchestration depends on an abstraction
-it owns, rather than on the external API implementation.
+Exactly one generator executes per request. The registry returns a strategy; it
+does not call both branches. Source dependencies point inward: adapters and
+registry implement Chat's application contracts. The use cases import no NestJS,
+configuration implementation, transport types or vendor SDK. Presentation maps
+application errors to HTTP. No domain directory is needed for this orchestration.
 
 ## DI binding
 
-TypeScript interfaces disappear during compilation. Nest cannot use
-`TextGenerationPort` as a runtime lookup key. The single exported
-`TEXT_GENERATION_PORT` symbol survives compilation. `ChatModule` registers:
+TypeScript interfaces disappear at runtime. `MODEL_REGISTRY` is the sole exported
+runtime `Symbol` for the configured resolver. It replaces the Phase 2
+`TEXT_GENERATION_PORT` binding coherently; there is still only one generation
+contract, and generators are registry entries rather than standalone DI lookups.
 
-1. `provide: TEXT_GENERATION_PORT`, injecting `ConfigService` into a `useFactory`
-   that constructs `GroqAdapter` with validated settings.
-2. `provide: SendMessageUseCase`, injecting that symbol into a `useFactory` that
-   constructs the plain use case.
-3. `ChatController`, which receives the use-case class through constructor DI.
+[ChatModule](../../src/modules/chat/chat.module.ts) imports `ConfigModule` and uses
+three factories:
 
-Only composition selects the concrete adapter. There is no registry, service
-locator, circular import, duplicate contract or empty LLM module. The adapter
-directory contains real infrastructure without requiring its own Nest module.
-Chat exports no providers because no other module needs them.
+1. Inject `ConfigService`, construct only enabled adapters, and return a
+   `ConfiguredModelRegistry`. Groq is first in catalog order and preferred as
+   default; otherwise Gemini is default. No constructor contacts a provider.
+2. Inject `MODEL_REGISTRY` and construct `SendMessageUseCase`.
+3. Inject the same token and construct `ListModelsUseCase`.
 
-Unit tests instantiate the use case with a fake port. HTTP tests use
-`overrideProvider(TEXT_GENERATION_PORT).useValue(fake)` before compilation, so the
-real adapter factory is replaced. See [chat.e2e-spec.ts](../../test/chat.e2e-spec.ts)
-and the [DI exercise](../learning/llm-integration.md#self-check).
+Nest injects those use-case classes into `ChatController`. Chat exports nothing;
+there is no extra empty LLM module, service locator, circular import or dynamic
+plugin mechanism. The registry validates one stable alias per provider and returns
+copies of metadata, never adapters or secrets, in its catalog.
+
+A **factory constructs** configured objects at startup. A **registry looks up**
+existing objects by alias at request time. Each adapter translates a vendor API,
+and each selected generator is a **Strategy** implementing the same port. DI
+supplies the registry to the consumer. With one fixed provider, a registry added
+no value; explicit selection between two now needs a shared lookup and catalog.
+See [ADR-002](../adr/002-configured-model-registry.md) and the
+[learning guide](../learning/multi-provider-llm.md).
 
 ## Startup, lifecycle and security
 
-Startup is `main → NestFactory.create(AppModule) → configuration validation/module
-composition → configureApp → listen`. Client construction makes no provider call.
-`skipProcessEnv: true` prevents later lookups from falling back to unvalidated
-environment values; initial validation still includes process values.
-`ChatModule` imports `ConfigModule` for the shared configuration provider.
+Startup is configuration validation → module composition → shared HTTP setup →
+listen. All four settings absent disables a provider; any partial configuration
+fails. At least one provider is required, preserving the absence of a health-only
+mode. `skipProcessEnv: true` prevents later reads from bypassing validated values.
+Health is process liveness, never provider readiness. Catalog is configuration,
+never a live quota/availability probe.
 
-Health remains dependency-free liveness, not Groq readiness. Startup requires
-Groq settings even when only health is queried. HTTP contracts are canonical in
-[chat](../api/chat.md) and [health](../api/health.md); Markdown fulfills this phase's
-contract needs without adding Swagger tooling.
+Singleton objects retain only dependencies/configuration. Prompts and messages
+exist transiently for one generation; no guest history or raw-content logs are
+created. Both providers receive the same unchanged server prompt v1. Clients
+cannot supply system roles, history, vendor IDs, endpoints or generation options.
+No errors trigger retry/fallback. SDK errors are rebuilt without raw causes,
+headers or bodies; the global filter also sanitizes parser/unknown failures.
 
-The singleton use case and adapter retain dependencies/configuration, never
-messages. Content exists transiently during generation; no history, database or
-raw-content logs exist. SDK logging is explicitly disabled even if `OPENAI_LOG`
-is set externally. Errors are reconstructed without raw causes, bodies or headers.
-The global filter also suppresses raw parser and unknown exception logging.
-No metrics or token accounting are claimed.
+Provider policy blocks are normalized before any text is returned. The application
+uses a [server-owned safe response](../../src/modules/chat/application/prompts/provider-block.response.ts),
+including conditional urgent-care guidance. This does not constitute a classifier
+or a semantic output safety check. Unknown/malformed/truncated responses fail.
+HTTP disconnect cancellation remains deferred. See [failure semantics](../api/chat.md).
 
-The app is loopback-only and must not be publicly deployed yet. CORS is unchanged
-and is neither authorization nor rate limiting. Tests of role separation do not
-prove medical safety or prompt-injection resistance. See the
-[safety limits](../learning/llm-integration.md#safety-and-privacy-limits).
-
-## Verification and planned work
+## Verification
 
 [Configuration tests](../../src/config/environment.spec.ts),
+[registry tests](../../src/modules/llm/configured-model-registry.spec.ts),
 [use-case tests](../../src/modules/chat/application/use-cases/send-message.use-case.spec.ts),
-[mocked adapter tests](../../src/modules/llm/adapters/groq.adapter.spec.ts), and
-[HTTP tests](../../test/chat.e2e-spec.ts) cover these boundaries.
+[Groq tests](../../src/modules/llm/adapters/groq.adapter.spec.ts) and
+[Gemini tests](../../src/modules/llm/adapters/gemini.adapter.spec.ts) cover the core
+boundaries with synthetic fixtures. [HTTP tests](../../test/chat.e2e-spec.ts)
+override `MODEL_REGISTRY` with fake generators. [Bootstrap tests](../../test/bootstrap.e2e-spec.ts)
+exercise real composition for all enabled-provider combinations and block fetch.
 [Health tests](../../test/health.e2e-spec.ts) preserve liveness, prefix and CORS.
-All use synthetic data and make no real provider calls.
 
-The [bootstrap test](../../test/bootstrap.e2e-spec.ts) also exercises the real
-adapter factory with fake credentials and blocked external fetches; construction
-and health must make no provider request. A raw body shape check precedes standard
-DTO transformation so reserved extra keys are rejected consistently.
-
-Gemini, streaming, classification/output safety checks, context, persistence/auth,
-sync, tools and RAG remain planned. A Gemini adapter can implement the same text
-port; composition and configuration will change while the use case stays intact.
-Model behavior/capabilities still need independent verification. No silent
-fallback is authorized. The [foundation ADR](../adr/001-foundation-toolchain.md)
-remains unchanged history.
+Mock replacement changes wiring without changing the use case. Deterministic tests
+verify software contracts, not live provider behavior or medical safety. The next
+phase is context and evaluated guardrails; it has not been implemented here.
