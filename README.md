@@ -1,37 +1,38 @@
 # Health & Beauty AI Assistant — Backend
 
-Phase 2A adds one stateless, non-streaming Groq chat request to the NestJS
-foundation. `POST /api/chat/message` accepts one message and returns one answer;
-`GET /api/health` remains a lightweight liveness check. The Vue frontend lives in
-a separate repository and has not been changed.
+Phase 3 adds Gemini and explicit model selection to the existing single-turn
+NestJS REST chat. Groq remains the default when configured. The separate Vue
+frontend communicates through the [canonical chat contract](docs/api/chat.md);
+its repository has not been changed.
 
 **Local educational prototype only. Public deployment is not permitted yet.**
-The server binds to `127.0.0.1`. Medical safety, topic enforcement and injection
-resistance have not been evaluated. Before public exposure, implement abuse
-prevention, request/concurrency quotas, privacy controls and evaluated safety.
-CORS provides none of those protections.
+The app binds to `127.0.0.1`. Prompt instructions and provider filters do not
+establish medical safety, topic enforcement or injection resistance. Use synthetic
+examples. No database, history, authentication, streaming, classifier, tools or RAG
+is implemented. Next learning step: context and guardrails.
 
 ## Prerequisites and versions
 
 Use Node.js 22.15.0 or a newer 22.x release and npm 10.9.2 or a newer 10.x release.
-Checks were run with Node.js 22.15.0 and npm 10.9.2.
+Checks use Node 22.15.0/npm 10.9.2. Direct versions are pinned in
+[package.json](package.json), with the npm [lockfile](package-lock.json).
 
 | Component                                   | Installed version        |
 | ------------------------------------------- | ------------------------ |
 | NestJS common/core/platform-express/testing | 11.2.12                  |
 | Nest CLI / schematics                       | 11.0.24 / 11.1.0         |
 | `@nestjs/config`                            | 4.0.4                    |
-| `openai` (Groq protocol client)             | 7.65.0                   |
+| `openai` (Groq compatibility client)        | 7.65.0                   |
+| `@google/genai` (Gemini Developer API)      | 3.7.0                    |
 | `class-validator` / `class-transformer`     | 0.15.1 / 0.5.1           |
 | TypeScript                                  | 5.9.3                    |
 | ESLint / typescript-eslint                  | 9.39.5 / 8.74.0          |
 | Prettier                                    | 3.10.1                   |
 | Jest / ts-jest / Supertest                  | 30.5.2 / 29.4.15 / 7.3.2 |
 
-Direct dependencies are pinned in [package.json](package.json); npm's
-[lockfile](package-lock.json) fixes the transitive graph. Existing tooling was
-retained; see the [toolchain decision](docs/adr/001-foundation-toolchain.md).
-No global Nest CLI is required. OpenAI SDK 7.65.0 requires Node >=22.
+Only the official Gemini SDK was added in Phase 3. Both SDKs require Node >=22.
+No legacy Google SDK, paid OpenAI inference integration or unrelated upgrade was
+added. See the [toolchain ADR](docs/adr/001-foundation-toolchain.md).
 
 ## Install, configure and run
 
@@ -40,79 +41,112 @@ npm ci
 cp -n .env.example .env
 ```
 
-Create a key in [Groq Console](https://console.groq.com/keys) and replace the
-placeholder in your local `.env`. A Groq account and network access to Groq are
-required for real generation. This backend uses **Groq inference** through the
-`openai` npm SDK with a fixed Groq URL; it does not call the OpenAI inference
-service. A ChatGPT subscription does not configure this Groq account or its quota.
+Configure one or both providers locally. Keep credentials exclusively on the
+backend and never commit `.env`. The template keeps the existing Groq settings
+and leaves Gemini commented out. For Gemini-only operation, remove all four
+`GROQ_*` settings and enable the Gemini block. Do not enable billing as part of
+this exercise; verify your account's free-tier access before sending requests.
 
-The sole approved model is `openai/gpt-oss-20b`. Its `openai/` prefix identifies
-the open-weight model, not the hosting provider. On 2026-11-27 it was verified in
-the [Groq production catalog](https://console.groq.com/docs/models),
-[model page](https://console.groq.com/docs/model/openai/gpt-oss-20b) and
-[API reference](https://console.groq.com/docs/api-reference). The catalog now labels
-the Llama models Enterprise, so older examples are not evidence of free access.
+- Groq: create a key in [Groq Console](https://console.groq.com/keys), select
+  `GROQ_MODEL=openai/gpt-oss-20b`, and check model permissions and
+  [account limits](https://console.groq.com/settings/limits). The `openai/` model
+  prefix identifies weights, while inference runs on Groq's fixed URL.
+- Gemini: obtain a key in [AI Studio](https://aistudio.google.com/api-keys), select
+  `GEMINI_MODEL=gemini-3.5-flash-lite`, and inspect your
+  [active rate limits](https://aistudio.google.com/rate-limit). This uses the
+  Gemini Developer API, not Vertex AI.
 
-Check your organization's model permissions and
-[Limits page](https://console.groq.com/settings/limits) before enabling requests.
-For manual discovery, Groq documents authenticated `GET /openai/v1/models`; a
-listing does not establish remaining quota. The app performs no discovery or
-inference at startup. Changing models requires reviewing the server allowlist and
-adapter parameters. No account access, quota or live model behavior was verified.
+These are the only approved vendor IDs. They were checked against official model,
+pricing and API documentation on **2026-12-07**. Public catalog presence does not
+prove access or remaining quota in your account. Gemini's pricing lists free-tier
+text usage for this model, subject to limits. Details and verification sources are
+in the [multi-provider guide](docs/learning/multi-provider-llm.md#verified-models-and-account-checks).
+Changing the allowlist requires reviewing model parameters and tests.
 
 ```sh
 npm run start:dev
 ```
 
-In another terminal, liveness performs no provider call:
+These read-only local requests never contact a provider:
 
 ```sh
 curl -i http://127.0.0.1:3000/api/health
+curl -i http://127.0.0.1:3000/api/chat/models
 ```
 
-Expect HTTP 200 and `{"status":"ok"}`. After configuring Groq, this **optional,
-manual command sends one real request and may consume quota or incur cost**:
+Health returns HTTP 200 and `{"status":"ok"}`. With both providers configured,
+the catalog returns HTTP 200:
+
+```json
+{
+  "models": [
+    { "id": "groq-default", "provider": "groq", "label": "Groq" },
+    { "id": "gemini-default", "provider": "gemini", "label": "Gemini" }
+  ],
+  "defaultModelId": "groq-default"
+}
+```
+
+The following optional commands each send **one real request**, consuming provider
+quota and potentially incurring cost depending on account settings. They are
+provided for manual use; no live requests were executed during implementation.
+Agents require explicit authorization before running them.
 
 ```sh
 curl -i http://127.0.0.1:3000/api/chat/message \
   -H 'Content-Type: application/json' \
-  -d '{"message":"What is a moisturizer?"}'
+  -d '{"message":"What is a moisturizer?","modelId":"groq-default"}'
+
+curl -i http://127.0.0.1:3000/api/chat/message \
+  -H 'Content-Type: application/json' \
+  -d '{"message":"What is a moisturizer?","modelId":"gemini-default"}'
 ```
 
-A successful response is HTTP 200 with `{"answer":"..."}`; the actual text varies.
-Examples and fixtures are synthetic. No live smoke test runs automatically.
-An agent must obtain explicit authorization before running even one such request.
+Success is HTTP **200**, `{"answer":"..."}`. Phase 2 `{ "message": "..." }`
+requests remain valid and use the server default. The frontend must send public
+aliases, never vendor IDs. Every request is independent: displayed chat history
+is not sent to either model. Exact errors and safety-block behavior are documented
+in [docs/api/chat.md](docs/api/chat.md).
 
-For a compiled **local** run, use `npm run build` then `npm run start:prod`.
-The script name does not imply approval for public deployment. Stop with Ctrl+C.
+For a compiled local run, use `npm run build` then `npm run start:prod`.
+The script name does not authorize public deployment. Stop with Ctrl+C.
 
 ## Environment configuration
 
-| Variable                 | Default                            | Validation                                                            |
-| ------------------------ | ---------------------------------- | --------------------------------------------------------------------- |
-| `PORT`                   | `3000` when absent                 | Decimal integer 1..65535.                                             |
-| `FRONTEND_ORIGIN`        | CORS disabled when absent or empty | One exact serialized HTTP(S) origin.                                  |
-| `GROQ_API_KEY`           | Required                           | Nonempty string without whitespace. Never logged.                     |
-| `GROQ_MODEL`             | Required                           | Exactly `openai/gpt-oss-20b`; no arbitrary IDs or URLs.               |
-| `GROQ_TIMEOUT_MS`        | `20000`                            | Decimal integer 1000..60000 milliseconds.                             |
-| `GROQ_MAX_OUTPUT_TOKENS` | `512`                              | Decimal integer 1..2048 completion tokens, including model reasoning. |
+| Variable                   | Default                         | Validation                                                      |
+| -------------------------- | ------------------------------- | --------------------------------------------------------------- |
+| `PORT`                     | `3000` when absent              | Decimal integer 1..65535.                                       |
+| `FRONTEND_ORIGIN`          | CORS disabled when absent/empty | One exact serialized HTTP(S) origin.                            |
+| `GROQ_API_KEY`             | None                            | Required if any Groq setting exists; nonempty, no whitespace.   |
+| `GROQ_MODEL`               | None                            | Exactly `openai/gpt-oss-20b` when Groq is configured.           |
+| `GROQ_TIMEOUT_MS`          | `20000` for enabled Groq        | Decimal integer 1000..60000.                                    |
+| `GROQ_MAX_OUTPUT_TOKENS`   | `512` for enabled Groq          | Decimal integer 1..2048; includes reasoning.                    |
+| `GEMINI_API_KEY`           | None                            | Required if any Gemini setting exists; nonempty, no whitespace. |
+| `GEMINI_MODEL`             | None                            | Exactly `gemini-3.5-flash-lite` when Gemini is configured.      |
+| `GEMINI_TIMEOUT_MS`        | `20000` for enabled Gemini      | Decimal integer 1000..60000.                                    |
+| `GEMINI_MAX_OUTPUT_TOKENS` | `512` for enabled Gemini        | Decimal integer 1..2048; thinking may consume output budget.    |
+
+There are no enable flags. A provider is disabled only when **all four of its
+settings are absent**. Any supplied setting, including an empty value or a budget
+alone, opts it into validation. Both key and approved model are then required.
+Partial configuration fails startup without echoing values. At least one provider
+must be configured; there is no health-only mode. Groq is the default if enabled;
+otherwise Gemini is the sole default. Startup, catalog and health make no external
+calls. Syntactically valid credentials can still fail at generation time.
 
 Numeric settings reject empty, signed, fractional, exponential and whitespace-padded
-values. Invalid configuration fails before listening and names only the setting.
-A syntactically valid key is not proof of valid credentials; startup never probes
-Groq. The checked-in key is a placeholder and cannot generate real answers.
+values. Gemini uses minimal thinking with thoughts excluded, not a promise of zero
+thinking tokens. A short budget can still truncate output, returning 502.
 
-Origins must use canonical form: e.g. `http://localhost:5173`, without trailing
-slash, path, credentials, query, fragment, wildcard or list. Explicit default
-ports and uppercase hostnames are rejected. Scheme/host/port must match exactly.
-Credentials remain disabled. Uncomment the example origin only if it matches the
-actual local frontend. These existing CORS rules are unchanged.
+`ConfigModule` reads `.env` from the repository root; process settings take
+precedence. Restart after changes. Validated configuration is used without later
+fallback to unvalidated process values. Real keys were neither read nor created.
 
-`ConfigModule` reads `.env` from the working directory; process environment takes
-precedence. Run from the repository root. Restart after changes. Real `.env`
-files remain ignored; no local secrets are created by this implementation.
-Required Groq settings now apply to the whole runtime, including startup for
-health, although a health request itself never calls Groq.
+CORS behavior is unchanged: use the exact local frontend origin, for example
+`http://localhost:5173`, with no trailing slash, path, credentials, query, fragment,
+wildcard or list. Scheme/host/port must match; explicit default ports and uppercase
+hosts are rejected. Credentials remain disabled. CORS is not authentication or
+abuse protection. See the [health contract](docs/api/health.md#cors).
 
 ## Checks
 
@@ -125,38 +159,41 @@ npm run test:e2e -- --runInBand
 npm run build
 ```
 
-Unit tests use fake ports and a mocked SDK. E2E tests use the actual Nest pipeline,
-override `TEXT_GENERATION_PORT`, set synthetic configuration before importing
-`AppModule`, and block external fetches. No real key, `.env`, database or external
-API is needed. A separate bootstrap test constructs the real adapter, calls only
-health, and verifies zero external fetches. Bootstrap and E2E both call [configureApp](src/configure-app.ts).
-Local socket/Watchman access can require sandbox permission.
+Unit tests use synthetic ports and mocked SDKs. HTTP tests replace `MODEL_REGISTRY`
+with configured fake generators, and block external fetches. Bootstrap tests use
+the real composition for Groq-only, Gemini-only and both, with synthetic settings;
+they verify catalog/health never perform inference. Tests do not require real
+secrets. Both bootstrap and E2E share [configureApp](src/configure-app.ts).
+Local socket/Watchman access may require sandbox permission; `--watchman=false`
+can be supplied to Jest when needed.
 
-`npm test`, `test:watch` and `test:cov` remain available. `npm run format` and
-`npm run lint:fix` rewrite files; check commands do not. Agent instructions remain
-excluded from formatting. The original `PORT=null` validator/test mismatch is
-fixed: only an absent port receives a default.
+The installed Gemini SDK was also exercised with an in-memory `fetch` replacement:
+request serialization, completed-text normalization and a single attempt on 429
+were verified without network traffic. This is not a live integration test.
 
-The 2026-11-26 dependency audit recorded zero production vulnerabilities and 19
-moderate development-tool findings in Nest CLI/Jest `glob`/`minimatch` chains.
-The Phase 2A installation also reported 19 moderate findings. No forced toolchain
-upgrade or transitive override was applied; this is not a fresh full audit result.
+`npm test`, `test:watch`, `test:cov`, `format` and `lint:fix` remain available.
+The latter two rewrite files; check scripts do not. Agent instructions are excluded
+from formatting.
 
-## Documentation and next steps
+The 2026-12-07 audit found **0 production vulnerabilities** and **20 development
+findings** (19 moderate, 1 critical). The critical finding concerns Windows command
+injection in existing `cross-spawn` 7.0.6; that version was already in the Phase 2
+lockfile. No forced audit fix, unrelated dependency upgrade or override was applied.
 
-- [Chat API: exact input, output and error contracts](docs/api/chat.md)
-- [Architecture, DI and port ownership](docs/architecture/overview.md)
-- [LLM integration learning guide and DI exercise](docs/learning/llm-integration.md)
+## Documentation and limitations
+
+- [Frontend chat contract](docs/api/chat.md) and [health contract](docs/api/health.md)
+- [Architecture and DI](docs/architecture/overview.md)
+- [Chat module](docs/modules/chat.md)
+- [Multi-provider mechanisms and fake-adapter exercise](docs/learning/multi-provider-llm.md)
+- [Groq integration details](docs/learning/llm-integration.md)
 - [NestJS foundation](docs/learning/nestjs-foundation.md)
-- [TypeScript configuration explained](docs/learning/typescript-configuration.md)
-- [Health API](docs/api/health.md)
+- [TypeScript configuration](docs/learning/typescript-configuration.md)
+- [Model registry decision](docs/adr/002-configured-model-registry.md)
 - [Agent instructions](AGENTS.md) and [documentation guidelines](docs/agent/documentation-guidelines.md)
 
-No history, persistence, streaming, authentication, quota subsystem, classifier,
-tools or RAG is implemented. Backend statelessness does not imply zero retention
-by Groq. Prompts and SDK payloads are not logged; usage is not reported or estimated.
-Timeouts do not prove that upstream generation stopped, and retries are disabled.
-
-Separately scoped next tasks: connect the frontend to this REST contract, add a
-bounded Gemini adapter with its own verification, then implement and evaluate
-topic/safety guardrails and bounded dialogue context. None is started here.
+No live generation or account-specific quota was verified. No billing changes,
+commits, pushes or deployments were performed. Backend statelessness does not
+imply zero provider retention; review [privacy and terms](docs/learning/multi-provider-llm.md#safety-and-privacy).
+There is no retry, cross-provider fallback, usage reporting or idempotency guarantee.
+Local cancellation cannot guarantee upstream execution or charging stopped.

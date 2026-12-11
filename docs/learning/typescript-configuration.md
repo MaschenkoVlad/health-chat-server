@@ -117,8 +117,9 @@ constructor dependency. The `reflect-metadata` package supports reading this
 metadata at runtime.
 
 This does not preserve arbitrary TypeScript types or interfaces in JavaScript.
-`TextGenerationPort` disappears during compilation, so the application uses the
-explicit `TEXT_GENERATION_PORT` symbol as its runtime dependency key. The
+`ModelRegistryPort` and `TextGenerationPort` disappear during compilation. The
+application now uses the explicit `MODEL_REGISTRY` symbol as its runtime DI key;
+the registry stores the configured generators. The
 [architecture guide](../architecture/overview.md#di-binding) explains that binding.
 See the [metadata documentation](https://www.typescriptlang.org/tsconfig/emitDecoratorMetadata.html)
 for how these options change emitted code.

@@ -4,8 +4,10 @@
 
 Trace a message from HTTP validation to a provider and back. Explain the difference
 between an LLM, a provider, a model and an SDK; identify where DI changes the
-implementation without changing the use case. This describes Phase 2A, verified
-against public documentation and installed packages on 2026-11-27.
+implementation without changing the use case. The first integration was implemented
+in Phase 2A. The Groq mapping below is
+retained in Phase 3; [multi-provider selection](multi-provider-llm.md) now supplies
+the active registry, Gemini comparison and DI exercise.
 
 ## LLM, provider, model and SDK
 
@@ -23,8 +25,9 @@ from Groq access and account limits.
 The npm registry, installed package manifest/source and
 [versioned SDK README](https://github.com/openai/openai-node/blob/v7.65.0/README.md)
 were checked. Version 7.65.0 supports Node >=22, `timeout`, `maxRetries`, `logLevel`
-and request `signal`; the project uses Node 22.15.0. Only three required packages
-were added with exact versions; no framework or unrelated upgrade was introduced.
+and request `signal`; the project uses Node 22.15.0. Phase 2A added three required
+packages with exact versions. Phase 3 adds only the official Gemini SDK; no
+framework or unrelated upgrade was introduced.
 
 Groq's [compatibility page](https://console.groq.com/docs/openai) documents its
 base URL and OpenAI client compatibility. Compatibility is partial: generated SDK
@@ -40,9 +43,9 @@ the [catalog](https://console.groq.com/docs/models),
    message and rejects invalid values/extra fields before generation.
 2. `ChatController` calls the inbound boundary `SendMessageUseCase.execute`.
 3. The use case supplies server prompt v1 and validated text as separate port
-   fields. It neither selects a provider nor imports its SDK.
-4. Nest has bound `TEXT_GENERATION_PORT` to `GroqAdapter`. The adapter maps the
-   request to Chat Completions and performs one awaited call.
+   fields. It resolves an optional public alias through the registry and imports no SDK.
+4. Nest supplies `MODEL_REGISTRY`; selecting `groq-default` resolves `GroqAdapter`.
+   The adapter maps the request to Chat Completions and performs one awaited call.
 5. The adapter accepts nonempty, completed assistant text and normalizes failures.
    SDK objects never reach the use case.
 6. The use case returns `{ answer }`; the controller sends HTTP 200 or maps an
@@ -103,7 +106,8 @@ A synthetic upstream fragment:
 Only final `message.content` crosses the port. Reasoning, request IDs, usage and
 other vendor fields are not returned. Shape/completion checks do not establish
 medical correctness. A model refusal expressed as ordinary text is not a
-structured safety decision.
+structured safety decision. Phase 3 separately maps an explicit `content_filter`
+finish reason to the shared safe answer; see the [API contract](../api/chat.md).
 
 ## Tokens, context and completion budgets
 
@@ -168,28 +172,10 @@ privacy controls and evaluated safety.
 
 ## Self-check
 
-Replace the real adapter through Nest DI, as the
-[HTTP suite](../../test/chat.e2e-spec.ts) does:
-
-```ts
-const fake: TextGenerationPort = {
-  generate: () => Promise.resolve({ text: 'Synthetic fake answer.' }),
-};
-const module = await Test.createTestingModule({ imports: [AppModule] })
-  .overrideProvider(TEXT_GENERATION_PORT)
-  .useValue(fake)
-  .compile();
-```
-
-Use synthetic test environment values before importing `AppModule`, and shared
-`configureApp` before initializing the app. Expected response:
-`{ "answer": "Synthetic fake answer." }`; invalid input never calls the fake.
-Explain why the use case needs no modification: Nest supplies a different object
-implementing the same application-owned contract under the same runtime symbol.
-
-This seam also supports a future Gemini adapter, whose configuration, mapping
-and model behavior require independent verification. No provider registry is
-needed in this first integration.
+Use the [Phase 3 fake-Gemini exercise](multi-provider-llm.md#self-check-replace-gemini-with-a-fake).
+The former single `TEXT_GENERATION_PORT` DI binding has been replaced by
+`MODEL_REGISTRY`. Both adapters still implement the same generation contract;
+registry lookup and safe catalog metadata are now shared by two use cases.
 
 ## Further references
 

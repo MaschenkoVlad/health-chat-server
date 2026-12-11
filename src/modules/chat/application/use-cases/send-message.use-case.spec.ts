@@ -4,6 +4,9 @@ import {
 } from '../ports/text-generation.error';
 import type { TextGenerationPort } from '../ports/text-generation.port';
 import { HEALTH_BEAUTY_SYSTEM_PROMPT } from '../prompts/health-beauty.prompt';
+import { PROVIDER_BLOCK_ANSWER } from '../prompts/provider-block.response';
+import { InvalidModelError } from '../ports/model-registry.port';
+import { ConfiguredModelRegistry } from '../../../llm/configured-model-registry';
 import { SendMessageUseCase } from './send-message.use-case';
 
 describe('SendMessageUseCase', () => {
@@ -11,9 +14,75 @@ describe('SendMessageUseCase', () => {
     ReturnType<TextGenerationPort['generate']>,
     Parameters<TextGenerationPort['generate']>
   >();
-  const useCase = new SendMessageUseCase({ generate });
+  const geminiGenerate = jest.fn<
+    ReturnType<TextGenerationPort['generate']>,
+    Parameters<TextGenerationPort['generate']>
+  >();
+  const useCase = new SendMessageUseCase(
+    new ConfiguredModelRegistry([
+      {
+        metadata: { id: 'groq-default', provider: 'groq', label: 'Groq' },
+        generator: { generate },
+      },
+      {
+        metadata: { id: 'gemini-default', provider: 'gemini', label: 'Gemini' },
+        generator: { generate: geminiGenerate },
+      },
+    ]),
+  );
 
-  beforeEach(() => generate.mockReset());
+  beforeEach(() => {
+    generate.mockReset();
+    geminiGenerate.mockReset();
+    geminiGenerate.mockResolvedValue({ text: 'Synthetic Gemini answer.' });
+  });
+
+  it('selects Gemini alone and gives both strategies identical server instructions', async () => {
+    await expect(
+      useCase.execute('Synthetic question.', 'gemini-default'),
+    ).resolves.toEqual({ answer: 'Synthetic Gemini answer.' });
+    expect(generate).not.toHaveBeenCalled();
+    expect(geminiGenerate).toHaveBeenCalledTimes(1);
+    generate.mockResolvedValue({ text: 'Synthetic Groq answer.' });
+    await useCase.execute('Synthetic question.', 'groq-default');
+    expect(generate.mock.calls).toEqual(geminiGenerate.mock.calls);
+  });
+
+  it.each([
+    '',
+    ' ',
+    'disabled',
+    'gemini-3.5-flash-lite',
+    'openai/gpt-oss-20b',
+    ' gemini-default',
+    'Gemini-default',
+    '__proto__',
+  ])('rejects invalid alias %p before either strategy', async (modelId) => {
+    await expect(
+      useCase.execute('Synthetic question.', modelId),
+    ).rejects.toBeInstanceOf(InvalidModelError);
+    expect(generate).not.toHaveBeenCalled();
+    expect(geminiGenerate).not.toHaveBeenCalled();
+  });
+
+  it('returns the server-owned safe answer for a policy block without retry/fallback', async () => {
+    geminiGenerate.mockResolvedValue({ blocked: true });
+    await expect(
+      useCase.execute('Synthetic question.', 'gemini-default'),
+    ).resolves.toEqual({ answer: PROVIDER_BLOCK_ANSWER });
+    expect(geminiGenerate).toHaveBeenCalledTimes(1);
+    expect(generate).not.toHaveBeenCalled();
+  });
+
+  it('never falls back to Groq after an explicitly selected Gemini failure', async () => {
+    const failure = new TextGenerationError('unavailable');
+    geminiGenerate.mockRejectedValue(failure);
+    await expect(
+      useCase.execute('Synthetic question.', 'gemini-default'),
+    ).rejects.toBe(failure);
+    expect(geminiGenerate).toHaveBeenCalledTimes(1);
+    expect(generate).not.toHaveBeenCalled();
+  });
 
   it('forwards the server prompt separately and returns only the generated answer', async () => {
     generate.mockResolvedValue({ text: 'Synthetic answer.' });
@@ -68,5 +137,6 @@ describe('SendMessageUseCase', () => {
     generate.mockRejectedValue(error);
     await expect(useCase.execute('Synthetic question.')).rejects.toBe(error);
     expect(generate).toHaveBeenCalledTimes(1);
+    expect(geminiGenerate).not.toHaveBeenCalled();
   });
 });

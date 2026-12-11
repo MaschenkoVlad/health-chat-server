@@ -110,7 +110,6 @@ describe('GroqAdapter', () => {
     ['blank content', completion(' \n ')],
     ['non-text content', completion(123)],
     ['truncated output', completion('Partial', 'length')],
-    ['filtered output', completion('Partial', 'content_filter')],
     ['unexpected tools', completion('Partial', 'tool_calls')],
     [
       'multiple choices',
@@ -121,6 +120,14 @@ describe('GroqAdapter', () => {
     await expect(adapter.generate(input)).rejects.toEqual(
       new TextGenerationError('invalid_response'),
     );
+  });
+
+  it('normalizes an explicit content filter without returning partial text', async () => {
+    mockCreate.mockResolvedValue(
+      completion('Synthetic blocked partial.', 'content_filter'),
+    );
+    await expect(adapter.generate(input)).resolves.toEqual({ blocked: true });
+    expect(mockCreate).toHaveBeenCalledTimes(1);
   });
 
   it.each<[number, TextGenerationErrorCode]>([

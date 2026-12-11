@@ -1,5 +1,6 @@
 import {
   APPROVED_GROQ_MODEL,
+  APPROVED_GEMINI_MODEL,
   validateEnvironment as validate,
 } from './environment';
 
@@ -7,10 +8,83 @@ const fakeGroq = {
   GROQ_API_KEY: 'synthetic-test-key',
   GROQ_MODEL: APPROVED_GROQ_MODEL,
 };
+const fakeGemini = {
+  GEMINI_API_KEY: 'synthetic-gemini-key',
+  GEMINI_MODEL: APPROVED_GEMINI_MODEL,
+};
 const validateEnvironment = (values: Record<string, unknown>) =>
   validate({ ...fakeGroq, ...values });
 
 describe('validateEnvironment', () => {
+  it('requires at least one provider and supports Gemini-only or both', () => {
+    expect(() => validate({})).toThrow('Configure at least one provider');
+    expect(validate(fakeGemini)).toEqual({
+      PORT: 3000,
+      ...fakeGemini,
+      GEMINI_TIMEOUT_MS: 20000,
+      GEMINI_MAX_OUTPUT_TOKENS: 512,
+    });
+    expect(validate({ ...fakeGemini, ...fakeGroq })).toMatchObject({
+      ...fakeGemini,
+      ...fakeGroq,
+    });
+  });
+
+  it.each([
+    'GEMINI_API_KEY',
+    'GEMINI_MODEL',
+    'GEMINI_TIMEOUT_MS',
+    'GEMINI_MAX_OUTPUT_TOKENS',
+  ])('fails for partial Gemini configuration: %s', (key) => {
+    expect(() => validate({ ...fakeGroq, [key]: 'synthetic' })).toThrow(
+      /GEMINI_(API_KEY|MODEL)/,
+    );
+  });
+
+  it.each([undefined, null, '', ' ', 'key with spaces', 123])(
+    'rejects invalid Gemini key %p without disclosing it',
+    (GEMINI_API_KEY) => {
+      expect(() => validate({ ...fakeGemini, GEMINI_API_KEY })).toThrow(
+        'GEMINI_API_KEY is required and must not contain whitespace.',
+      );
+    },
+  );
+
+  it.each([
+    undefined,
+    null,
+    '',
+    APPROVED_GROQ_MODEL,
+    'https://example.invalid',
+    ' gemini-3.5-flash-lite',
+  ])('rejects an unapproved Gemini model %p', (GEMINI_MODEL) => {
+    expect(() => validate({ ...fakeGemini, GEMINI_MODEL })).toThrow(
+      `GEMINI_MODEL must be ${APPROVED_GEMINI_MODEL}.`,
+    );
+  });
+
+  describe.each([
+    { key: 'GEMINI_TIMEOUT_MS', min: 1000, max: 60000 },
+    { key: 'GEMINI_MAX_OUTPUT_TOKENS', min: 1, max: 2048 },
+  ] as const)('$key bounds', ({ key, min, max }) => {
+    it.each([min, max])('accepts boundary %i', (value) => {
+      expect(validate({ ...fakeGemini, [key]: String(value) })[key]).toBe(
+        value,
+      );
+    });
+    it.each(['', ' ', '0', '-1', '1.5', '1e3', ' 1000 ', null, 1000])(
+      'rejects malformed value %p',
+      (value) => {
+        expect(() => validate({ ...fakeGemini, [key]: value })).toThrow(key);
+      },
+    );
+    it('rejects out-of-range values', () => {
+      for (const value of [min - 1, max + 1])
+        expect(() => validate({ ...fakeGemini, [key]: String(value) })).toThrow(
+          key,
+        );
+    });
+  });
   it('uses port 3000 and disables CORS when optional settings are absent', () => {
     expect(validateEnvironment({})).toEqual({
       PORT: 3000,

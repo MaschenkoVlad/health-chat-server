@@ -2,14 +2,20 @@ import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import type { AppEnvironment } from '../../config/environment';
 import { GroqAdapter } from '../llm/adapters/groq.adapter';
+import { GeminiAdapter } from '../llm/adapters/gemini.adapter';
 import {
-  TEXT_GENERATION_PORT,
-  type TextGenerationPort,
-} from './application/ports/text-generation.port';
+  ConfiguredModelRegistry,
+  type ConfiguredModel,
+} from '../llm/configured-model-registry';
+import {
+  MODEL_REGISTRY,
+  type ModelRegistryPort,
+} from './application/ports/model-registry.port';
 import { SendMessageUseCase } from './application/use-cases/send-message.use-case';
+import { ListModelsUseCase } from './application/use-cases/list-models.use-case';
 import { ChatController } from './presentation/controllers/chat.controller';
 
-/** Composition boundary: binds the sole outbound token and builds a plain use case.
+/** Composition boundary: constructs enabled adapters and injects one registry.
  * @see docs/architecture/overview.md
  * @see test/chat.e2e-spec.ts
  */
@@ -18,25 +24,64 @@ import { ChatController } from './presentation/controllers/chat.controller';
   controllers: [ChatController],
   providers: [
     {
-      provide: TEXT_GENERATION_PORT,
+      provide: MODEL_REGISTRY,
       inject: [ConfigService],
-      useFactory: (config: ConfigService<AppEnvironment>): TextGenerationPort =>
-        new GroqAdapter({
-          GROQ_API_KEY: config.getOrThrow('GROQ_API_KEY', { infer: true }),
-          GROQ_MODEL: config.getOrThrow('GROQ_MODEL', { infer: true }),
-          GROQ_TIMEOUT_MS: config.getOrThrow('GROQ_TIMEOUT_MS', {
-            infer: true,
-          }),
-          GROQ_MAX_OUTPUT_TOKENS: config.getOrThrow('GROQ_MAX_OUTPUT_TOKENS', {
-            infer: true,
-          }),
-        }),
+      useFactory: (
+        config: ConfigService<AppEnvironment>,
+      ): ModelRegistryPort => {
+        const entries: ConfiguredModel[] = [];
+        if (config.get('GROQ_API_KEY', { infer: true })) {
+          entries.push({
+            metadata: { id: 'groq-default', provider: 'groq', label: 'Groq' },
+            generator: new GroqAdapter({
+              GROQ_API_KEY: config.getOrThrow('GROQ_API_KEY', { infer: true }),
+              GROQ_MODEL: config.getOrThrow('GROQ_MODEL', { infer: true }),
+              GROQ_TIMEOUT_MS: config.getOrThrow('GROQ_TIMEOUT_MS', {
+                infer: true,
+              }),
+              GROQ_MAX_OUTPUT_TOKENS: config.getOrThrow(
+                'GROQ_MAX_OUTPUT_TOKENS',
+                {
+                  infer: true,
+                },
+              ),
+            }),
+          });
+        }
+        if (config.get('GEMINI_API_KEY', { infer: true })) {
+          entries.push({
+            metadata: {
+              id: 'gemini-default',
+              provider: 'gemini',
+              label: 'Gemini',
+            },
+            generator: new GeminiAdapter({
+              GEMINI_API_KEY: config.getOrThrow('GEMINI_API_KEY', {
+                infer: true,
+              }),
+              GEMINI_MODEL: config.getOrThrow('GEMINI_MODEL', { infer: true }),
+              GEMINI_TIMEOUT_MS: config.getOrThrow('GEMINI_TIMEOUT_MS', {
+                infer: true,
+              }),
+              GEMINI_MAX_OUTPUT_TOKENS: config.getOrThrow(
+                'GEMINI_MAX_OUTPUT_TOKENS',
+                { infer: true },
+              ),
+            }),
+          });
+        }
+        return new ConfiguredModelRegistry(entries);
+      },
     },
     {
       provide: SendMessageUseCase,
-      inject: [TEXT_GENERATION_PORT],
-      useFactory: (generator: TextGenerationPort) =>
-        new SendMessageUseCase(generator),
+      inject: [MODEL_REGISTRY],
+      useFactory: (models: ModelRegistryPort) => new SendMessageUseCase(models),
+    },
+    {
+      provide: ListModelsUseCase,
+      inject: [MODEL_REGISTRY],
+      useFactory: (models: ModelRegistryPort) => new ListModelsUseCase(models),
     },
   ],
 })

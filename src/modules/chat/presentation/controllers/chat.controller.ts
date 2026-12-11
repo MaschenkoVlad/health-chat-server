@@ -1,12 +1,19 @@
 import {
   Body,
+  BadRequestException,
   Controller,
+  Get,
   HttpCode,
   HttpException,
   HttpStatus,
   Post,
 } from '@nestjs/common';
 import { SendMessageUseCase } from '../../application/use-cases/send-message.use-case';
+import { ListModelsUseCase } from '../../application/use-cases/list-models.use-case';
+import {
+  InvalidModelError,
+  type ModelCatalog,
+} from '../../application/ports/model-registry.port';
 import {
   TextGenerationError,
   type TextGenerationErrorCode,
@@ -49,14 +56,24 @@ const failures: Record<
  */
 @Controller('chat')
 export class ChatController {
-  constructor(private readonly sendMessage: SendMessageUseCase) {}
+  constructor(
+    private readonly sendMessage: SendMessageUseCase,
+    private readonly listModels: ListModelsUseCase,
+  ) {}
+
+  /** Safe configured metadata only; never probes provider readiness or quota. */
+  @Get('models')
+  models(): ModelCatalog {
+    return this.listModels.execute();
+  }
 
   @Post('message')
   @HttpCode(HttpStatus.OK)
   async message(@Body() body: SendMessageDto): Promise<{ answer: string }> {
     try {
-      return await this.sendMessage.execute(body.message);
+      return await this.sendMessage.execute(body.message, body.modelId);
     } catch (error: unknown) {
+      if (error instanceof InvalidModelError) throw new BadRequestException();
       if (error instanceof TextGenerationError) {
         const failure = failures[error.code];
         throw new HttpException(failure, failure.statusCode);

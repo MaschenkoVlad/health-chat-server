@@ -43,7 +43,7 @@ export class RequestErrorFilter implements ExceptionFilter {
       message:
         statusCode === 413
           ? 'The request body is too large.'
-          : 'Body must contain only message: a string of 1 to 2000 characters after trimming.',
+          : 'Body must contain message: a string of 1 to 2000 characters after trimming, and optionally modelId: an enabled catalog ID. No other fields are allowed.',
     });
   }
 }

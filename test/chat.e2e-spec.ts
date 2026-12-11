@@ -1,3 +1,5 @@
+import { MODEL_REGISTRY } from '../src/modules/chat/application/ports/model-registry.port';
+import { ConfiguredModelRegistry } from '../src/modules/llm/configured-model-registry';
 import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import type { Server } from 'node:http';
@@ -8,17 +10,15 @@ import {
   TextGenerationError,
   type TextGenerationErrorCode,
 } from '../src/modules/chat/application/ports/text-generation.error';
-import {
-  TEXT_GENERATION_PORT,
-  type TextGenerationPort,
-} from '../src/modules/chat/application/ports/text-generation.port';
+import { type TextGenerationPort } from '../src/modules/chat/application/ports/text-generation.port';
 import { HEALTH_BEAUTY_SYSTEM_PROMPT } from '../src/modules/chat/application/prompts/health-beauty.prompt';
+import { PROVIDER_BLOCK_ANSWER } from '../src/modules/chat/application/prompts/provider-block.response';
 
 const invalidRequest = {
   statusCode: 400,
   code: 'INVALID_REQUEST',
   message:
-    'Body must contain only message: a string of 1 to 2000 characters after trimming.',
+    'Body must contain message: a string of 1 to 2000 characters after trimming, and optionally modelId: an enabled catalog ID. No other fields are allowed.',
 };
 
 describe('Chat HTTP API', () => {
@@ -28,13 +28,32 @@ describe('Chat HTTP API', () => {
     ReturnType<TextGenerationPort['generate']>,
     Parameters<TextGenerationPort['generate']>
   >();
+  const geminiGenerate = jest.fn<
+    ReturnType<TextGenerationPort['generate']>,
+    Parameters<TextGenerationPort['generate']>
+  >();
 
   beforeAll(async () => {
     const moduleFixture = await Test.createTestingModule({
       imports: [AppModule],
     })
-      .overrideProvider(TEXT_GENERATION_PORT)
-      .useValue({ generate } satisfies TextGenerationPort)
+      .overrideProvider(MODEL_REGISTRY)
+      .useValue(
+        new ConfiguredModelRegistry([
+          {
+            metadata: { id: 'groq-default', provider: 'groq', label: 'Groq' },
+            generator: { generate },
+          },
+          {
+            metadata: {
+              id: 'gemini-default',
+              provider: 'gemini',
+              label: 'Gemini',
+            },
+            generator: { generate: geminiGenerate },
+          },
+        ]),
+      )
       .compile();
     app = moduleFixture.createNestApplication<INestApplication<Server>>();
     configureApp(app);
@@ -46,10 +65,96 @@ describe('Chat HTTP API', () => {
   beforeEach(() => {
     generate.mockReset();
     generate.mockResolvedValue({ text: 'Synthetic answer.' });
+    geminiGenerate.mockReset();
+    geminiGenerate.mockResolvedValue({ text: 'Synthetic Gemini answer.' });
   });
+  afterEach(() => expect(globalThis.fetch).not.toHaveBeenCalled());
   afterAll(async () => {
     await app?.close();
   });
+
+  it('lists exactly the safe catalog and default without generation', async () => {
+    await request(server)
+      .get('/api/chat/models')
+      .expect(200, {
+        models: [
+          { id: 'groq-default', provider: 'groq', label: 'Groq' },
+          { id: 'gemini-default', provider: 'gemini', label: 'Gemini' },
+        ],
+        defaultModelId: 'groq-default',
+      });
+    expect(generate).not.toHaveBeenCalled();
+    expect(geminiGenerate).not.toHaveBeenCalled();
+  });
+
+  it.each(['groq-default', 'gemini-default'])(
+    'routes explicit alias %s to exactly one provider',
+    async (modelId) => {
+      await request(server)
+        .post('/api/chat/message')
+        .send({ message: '  Synthetic question.  ', modelId })
+        .expect(200, {
+          answer:
+            modelId === 'groq-default'
+              ? 'Synthetic answer.'
+              : 'Synthetic Gemini answer.',
+        });
+      const selected = modelId === 'groq-default' ? generate : geminiGenerate;
+      const other = modelId === 'groq-default' ? geminiGenerate : generate;
+      expect(selected).toHaveBeenCalledTimes(1);
+      expect(selected).toHaveBeenCalledWith({
+        systemPrompt: HEALTH_BEAUTY_SYSTEM_PROMPT,
+        userMessage: 'Synthetic question.',
+      });
+      expect(other).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    null,
+    '',
+    ' ',
+    123,
+    true,
+    [],
+    {},
+    ['gemini-default'],
+    'unknown',
+    'gemini-3.5-flash-lite',
+    'openai/gpt-oss-20b',
+    ' gemini-default',
+    'gemini-default ',
+    'GEMINI-default',
+    '__proto__',
+    'constructor',
+    'https://example.invalid',
+  ])(
+    'rejects invalid modelId without generation (case %#)',
+    async (modelId) => {
+      await request(server)
+        .post('/api/chat/message')
+        .send({ message: 'Synthetic question.', modelId })
+        .expect(400, invalidRequest);
+      expect(generate).not.toHaveBeenCalled();
+      expect(geminiGenerate).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['groq-default', 'gemini-default'])(
+    'returns the server safe response for an explicit block from %s',
+    async (modelId) => {
+      const selected = modelId === 'groq-default' ? generate : geminiGenerate;
+      selected.mockResolvedValue({ blocked: true });
+      await request(server)
+        .post('/api/chat/message')
+        .send({ message: 'Synthetic question.', modelId })
+        .expect(200, { answer: PROVIDER_BLOCK_ANSWER });
+      expect(selected).toHaveBeenCalledTimes(1);
+      expect(
+        modelId === 'groq-default' ? geminiGenerate : generate,
+      ).not.toHaveBeenCalled();
+    },
+  );
 
   it('trims input and returns exactly HTTP 200 and an answer', async () => {
     await request(server)
@@ -98,6 +203,9 @@ describe('Chat HTTP API', () => {
       'history',
       'apiKey',
       'baseURL',
+      'temperature',
+      'maxOutputTokens',
+      'tools',
       'unexpected',
     ].map((field) => ({
       message: 'Synthetic question.',
@@ -111,6 +219,7 @@ describe('Chat HTTP API', () => {
         .send(body)
         .expect(400, invalidRequest);
       expect(generate).not.toHaveBeenCalled();
+      expect(geminiGenerate).not.toHaveBeenCalled();
     },
   );
 
@@ -190,12 +299,20 @@ describe('Chat HTTP API', () => {
   ])(
     'maps %s to the public HTTP error',
     async (category, statusCode, code, message) => {
-      generate.mockRejectedValue(new TextGenerationError(category));
-      await request(server)
-        .post('/api/chat/message')
-        .send({ message: 'Synthetic question.' })
-        .expect(statusCode, { statusCode, code, message });
-      expect(generate).toHaveBeenCalledTimes(1);
+      for (const modelId of ['groq-default', 'gemini-default']) {
+        generate.mockClear();
+        geminiGenerate.mockClear();
+        const selected = modelId === 'groq-default' ? generate : geminiGenerate;
+        selected.mockRejectedValue(new TextGenerationError(category));
+        await request(server)
+          .post('/api/chat/message')
+          .send({ message: 'Synthetic question.', modelId })
+          .expect(statusCode, { statusCode, code, message });
+        expect(selected).toHaveBeenCalledTimes(1);
+        expect(
+          modelId === 'groq-default' ? geminiGenerate : generate,
+        ).not.toHaveBeenCalled();
+      }
     },
   );
 
