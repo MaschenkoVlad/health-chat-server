@@ -1,114 +1,202 @@
 # Architecture overview
 
-## Implemented: Phase 3
+## Implemented: Phase 4
 
-One NestJS/Express process is a modular monolith. The separate Vue frontend
-consumes the [chat](../api/chat.md) and [health](../api/health.md) HTTP contracts.
-Health owns liveness. Chat owns orchestration, safe catalog metadata and the
-provider-independent generation and registry ports. Groq and Gemini implement
-the same single-turn text capability. No history, streaming, database, auth,
-classifier, tools or RAG exists.
+One NestJS/Express process is a modular monolith. Health owns liveness. Chat owns
+stateless orchestration, context selection, decision policy, templates and ports.
+Infrastructure owns Groq/Gemini SDK requests, native role/schema mapping, completion
+signals and sanitized upstream errors. The separate frontend uses the
+[canonical HTTP contract](../api/chat.md); its repository is unchanged.
 
-| File                                                                                                                                                                           | Responsibility                                                                            |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------- |
-| [main.ts](../../src/main.ts), [app.module.ts](../../src/app.module.ts)                                                                                                         | Bootstrap, configuration and module composition; loopback binding.                        |
-| [environment.ts](../../src/config/environment.ts)                                                                                                                              | Optional complete provider configurations, allowlisted vendor IDs, bounded budgets.       |
-| [configure-app.ts](../../src/configure-app.ts)                                                                                                                                 | Shared prefix, validation, exact CORS and safe error filter.                              |
-| [chat.module.ts](../../src/modules/chat/chat.module.ts)                                                                                                                        | Constructs enabled adapters and injects one registry into plain use cases.                |
-| [model-registry.port.ts](../../src/modules/chat/application/ports/model-registry.port.ts)                                                                                      | Application-owned resolver/catalog, metadata, runtime token and selection error.          |
-| [configured-model-registry.ts](../../src/modules/llm/configured-model-registry.ts)                                                                                             | Map of public aliases to already-constructed generators and safe metadata.                |
-| [text-generation.port.ts](../../src/modules/chat/application/ports/text-generation.port.ts)                                                                                    | Request and text/policy-block result; no SDK types.                                       |
-| [text-generation.error.ts](../../src/modules/chat/application/ports/text-generation.error.ts)                                                                                  | Sanitized failure categories, independent of HTTP.                                        |
-| [send-message.use-case.ts](../../src/modules/chat/application/use-cases/send-message.use-case.ts)                                                                              | Resolve alias, attach shared prompt, call one generator, map policy block to safe answer. |
-| [list-models.use-case.ts](../../src/modules/chat/application/use-cases/list-models.use-case.ts)                                                                                | Reads safe catalog from the same registry.                                                |
-| [chat.controller.ts](../../src/modules/chat/presentation/controllers/chat.controller.ts)                                                                                       | GET/POST HTTP boundary and application-error mapping.                                     |
-| [send-message.dto.ts](../../src/modules/chat/presentation/dto/send-message.dto.ts), [chat-validation.pipe.ts](../../src/modules/chat/presentation/dto/chat-validation.pipe.ts) | Strict body shape, trimming, size/type validation, optional but non-null modelId.         |
-| [groq.adapter.ts](../../src/modules/llm/adapters/groq.adapter.ts), [gemini.adapter.ts](../../src/modules/llm/adapters/gemini.adapter.ts)                                       | SDK requests, completion/policy/error normalization and deadlines.                        |
+There is no domain model needed for this orchestration, no database, auth,
+streaming, memory service, tool execution, agent loop or RAG. Plain TypeScript
+policies/use cases do not import NestJS, HTTP, provider SDKs or concrete adapters.
 
-## Runtime flow and dependency direction
+| Boundary                  | Source and responsibility                                                                                                                                                                                                                                |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Bootstrap/configuration   | [main.ts](../../src/main.ts), [environment.ts](../../src/config/environment.ts): loopback, validated model allowlist and bounded settings                                                                                                                |
+| HTTP                      | [configure-app.ts](../../src/configure-app.ts), [controller](../../src/modules/chat/presentation/controllers/chat.controller.ts), [DTOs](../../src/modules/chat/presentation/dto/send-message.dto.ts): 192 KiB parser, exact shapes, CORS, error mapping |
+| Application orchestration | [SendMessageUseCase](../../src/modules/chat/application/use-cases/send-message.use-case.ts): classify, route, generate, review                                                                                                                           |
+| Pure context/policy       | [Context policy](../../src/modules/chat/application/context/context-policy.ts), [decisions](../../src/modules/chat/application/guardrails/decisions.ts): budgets, exact parsing and risk precedence                                                      |
+| Outbound contracts        | [Text port](../../src/modules/chat/application/ports/text-generation.port.ts), [decision port](../../src/modules/chat/application/ports/structured-decision.port.ts): SDK-independent calls                                                              |
+| Selection                 | [Registry port](../../src/modules/chat/application/ports/model-registry.port.ts), [configured registry](../../src/modules/llm/configured-model-registry.ts): stable aliases, one source for catalog and lookup                                           |
+| Infrastructure            | [Groq](../../src/modules/llm/adapters/groq.adapter.ts), [Gemini](../../src/modules/llm/adapters/gemini.adapter.ts), [wire schemas](../../src/modules/llm/adapters/decision-schemas.ts)                                                                   |
+| Lifetime                  | [Turn deadline](../../src/modules/chat/application/turn-deadline.ts), [provider deadline](../../src/modules/llm/adapters/provider-deadline.ts): remaining time, abort, cleanup                                                                           |
+
+## Data flow and dependency direction
+
+### Viewing these diagrams in an editor
+
+The fenced `mermaid` blocks below are diagram source, stored alongside the code.
+They are maintained manually; they are not automatically generated from TypeScript.
+In VS Code, open this Markdown file, open the Command Palette and run
+**Markdown: Open Preview to the Side**. On macOS the shortcut is **Cmd+K, then V**;
+**Cmd+Shift+V** opens a preview in the current editor group. These commands act on
+the open `.md` file, not a `.ts` file.
+
+VS Code has built-in Mermaid preview support since 1.121; no additional extension
+is required on those versions. Older versions or editor forks may need their own
+Mermaid-capable Markdown preview. A Prisma ERD extension visualizes database
+relationships from `.prisma` files; it does not render these request-flow diagrams.
+See [VS Code Markdown preview](https://code.visualstudio.com/docs/languages/markdown#markdown-preview)
+and [built-in Mermaid support](https://code.visualstudio.com/updates/v1_121).
+
+Read these views in order:
+
+1. The overview below shows which responsibilities are connected.
+2. [One request: actual callers](#one-request-actual-callers) shows execution order.
+3. [Context selection](../learning/context-management.md#selection-flow) shows the local budget loop.
+4. [Guardrail decisions](../learning/guardrails.md#pipeline-and-policy) shows early exits.
 
 ```mermaid
 flowchart LR
-  HTTP[POST message] --> Validation[DTO validation]
-  Validation --> Controller[ChatController]
-  Controller --> Send[SendMessageUseCase]
-  Send --> Registry[ModelRegistryPort]
-  Registry --> Generator[Selected TextGenerationPort]
-  Generator --> Groq[GroqAdapter / Chat Completions]
-  Generator --> Gemini[GeminiAdapter / generateContent]
-  GET[GET models] --> List[ListModelsUseCase]
-  List --> Registry
+  HTTP[Controller / DTO] --> UseCase[SendMessageUseCase]
+  UseCase --> Context[Pure context + policy]
+  UseCase --> Registry[ModelRegistryPort]
+  Registry --> Selected[Selected model capabilities]
+  Selected --> Text[TextGenerationPort]
+  Selected --> Decision[StructuredDecisionPort]
+  Text --> Adapter[One configured adapter]
+  Decision --> Adapter
+  Adapter --> SDK[Groq or Gemini SDK]
+  Catalog[GET models / ListModelsUseCase] --> Registry
 ```
 
-Exactly one generator executes per request. The registry returns a strategy; it
-does not call both branches. Source dependencies point inward: adapters and
-registry implement Chat's application contracts. The use cases import no NestJS,
-configuration implementation, transport types or vendor SDK. Presentation maps
-application errors to HTTP. No domain directory is needed for this orchestration.
+This shows runtime flow; source imports point inward. The use case sees selected
+capabilities, not a provider switch. The adapter implements both narrow ports.
+Classifier and review semantics belong to the application; provider wire schemas
+remain outside it. The [decision-flow diagram](../learning/guardrails.md#pipeline-and-policy)
+shows early safety decisions and error exits.
+
+### One request: actual callers
+
+This sequence follows
+[SendMessageUseCase.execute](../../src/modules/chat/application/use-cases/send-message.use-case.ts).
+`selected.generator` and `selected.decisions` refer to the same configured adapter
+instance. They name two capabilities, not two different providers. Registry lookup,
+context selection, JSON parsing and template selection make no LLM calls.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant H as HTTP / ChatController
+  participant U as SendMessageUseCase
+  participant R as Model registry
+  participant C as Context policy
+  participant D as TurnDeadline
+  participant A as Selected adapter
+  participant P as Provider SDK / API
+
+  Note over H: JSON parser and DTO validation run before the handler
+  H->>U: execute(message, modelId, history)
+  U->>D: new TurnDeadline(turnTimeoutMs)
+  U->>R: resolve(modelId)
+  R-->>U: generator, decisions, timeoutMs, maxOutputTokens
+  U->>C: selectContext(message, history, policy, output allowance)
+  C->>C: estimateCalls for each candidate history
+  C-->>U: newest complete pairs that fit all three calls
+
+  U->>D: run(perCallTimeout, classification callback)
+  D->>A: decide(classification, policy, serialized data)
+  A->>A: complete with classification schema
+  A->>P: structured request under withProviderDeadline
+  P-->>A: completion or explicit block
+  A-->>D: normalized result
+  D-->>U: normalized result
+  U->>U: Unless blocked, parseInputDecision then routeDecision
+
+  alt Early block, refusal, clarification or safety
+    U->>U: safeReply chooses a localized server template
+  else Routine in-scope question
+    U->>D: run(perCallTimeout, generation callback)
+    D->>A: generate(policy, current message, selected history)
+    A->>A: complete with native dialogue roles
+    A->>P: text request under withProviderDeadline
+    P-->>A: completion or explicit block
+    A-->>D: normalized result
+    D-->>U: normalized result
+    alt Generation is explicitly blocked
+      U->>U: safeReply(safety)
+    else Completed nonblank candidate within the length limit
+      U->>D: run(perCallTimeout, review callback)
+      D->>A: decide(review, policy, data including candidate)
+      A->>A: complete with review schema
+      A->>P: structured request under withProviderDeadline
+      P-->>A: completion or explicit block
+      A-->>D: normalized result
+      D-->>U: normalized result
+      U->>U: parseReviewDecision, unless explicitly blocked
+      U->>U: return candidate only on allow, otherwise safeReply
+    end
+  end
+  U-->>H: answer and outcome
+  Note over H: Handler returns HTTP 200 for these successful decisions
+```
+
+Failure paths are shortened here for readability. Invalid input/model/context
+stops before provider calls. Invalid provider output, a failed structured parse,
+or a timed-out call throws a sanitized application error; the HTTP boundary maps
+it to the [documented status](../api/chat.md#errors-and-completion-semantics).
+In particular, invalid generation does not enter the review branch and a failed
+review does not deliver the candidate.
 
 ## DI binding
 
-TypeScript interfaces disappear at runtime. `MODEL_REGISTRY` is the sole exported
-runtime `Symbol` for the configured resolver. It replaces the Phase 2
-`TEXT_GENERATION_PORT` binding coherently; there is still only one generation
-contract, and generators are registry entries rather than standalone DI lookups.
+`MODEL_REGISTRY` is the single runtime Symbol for the erased registry interface.
+[ChatModule](../../src/modules/chat/chat.module.ts) constructs enabled adapters once,
+binds the same instance as `generator` and `decisions` for each alias, and provides
+validated time/output limits with that entry. It injects registry plus plain
+policy settings into `SendMessageUseCase`, and the same registry into
+`ListModelsUseCase`. There is no competing provider resolver or second-model
+substitution. Both approved models already support the required capabilities.
 
-[ChatModule](../../src/modules/chat/chat.module.ts) imports `ConfigModule` and uses
-three factories:
+The factory constructs; the registry looks up; adapters translate; each chosen
+capability is an interchangeable strategy; Nest supplies dependencies. The module
+exports nothing. No circular modules, service locator or inbound interface is
+needed. Tests override `MODEL_REGISTRY` with
+[fake capabilities](../../test/fixtures/fake-model.ts). Composition tests instantiate
+the actual configured adapters without inference.
 
-1. Inject `ConfigService`, construct only enabled adapters, and return a
-   `ConfiguredModelRegistry`. Groq is first in catalog order and preferred as
-   default; otherwise Gemini is default. No constructor contacts a provider.
-2. Inject `MODEL_REGISTRY` and construct `SendMessageUseCase`.
-3. Inject the same token and construct `ListModelsUseCase`.
+`@Injectable()` and `useFactory` are two ways to help Nest construct a provider;
+they are not different ways for a controller to call a method. In this project,
+`provide: SendMessageUseCase` is the lookup key, `inject` lists the factory's
+dependencies in parameter order, and `useFactory` returns the constructed object.
+The controller still receives it through ordinary constructor injection.
 
-Nest injects those use-case classes into `ChatController`. Chat exports nothing;
-there is no extra empty LLM module, service locator, circular import or dynamic
-plugin mechanism. The registry validates one stable alias per provider and returns
-copies of metadata, never adapters or secrets, in its catalog.
+```mermaid
+flowchart TD
+  Config["ConfigService: validated settings"] --> RegistryFactory["Registry factory in ChatModule"]
+  RegistryFactory --> Registry["MODEL_REGISTRY: adapters plus catalog metadata"]
+  Registry --> UseCaseFactory["SendMessageUseCase factory"]
+  Config --> UseCaseFactory
+  UseCaseFactory --> UseCase["new SendMessageUseCase(registry, plain policy)"]
+  UseCase --> Controller["ChatController constructor receives the instance"]
+```
 
-A **factory constructs** configured objects at startup. A **registry looks up**
-existing objects by alias at request time. Each adapter translates a vendor API,
-and each selected generator is a **Strategy** implementing the same port. DI
-supplies the registry to the consumer. With one fixed provider, a registry added
-no value; explicit selection between two now needs a shared lookup and catalog.
-See [ADR-002](../adr/002-configured-model-registry.md) and the
-[learning guide](../learning/multi-provider-llm.md).
+This happens during application construction, not for every message under the
+current singleton scope. `SendMessageUseCase` stays a plain class: no Nest import,
+configuration service or injection decorator is needed inside application logic.
+Tests can construct it directly with fake ports. A conventional `@Injectable()`
+service would also work, but would put Nest dependencies into that class; this
+repository explicitly prefers factories for the application layer. See
+[Nest factory providers](https://docs.nestjs.com/fundamentals/custom-providers#factory-providers-usefactory).
 
-## Startup, lifecycle and security
+## Lifecycle and ownership
 
-Startup is configuration validation → module composition → shared HTTP setup →
-listen. All four settings absent disables a provider; any partial configuration
-fails. At least one provider is required, preserving the absence of a health-only
-mode. `skipProcessEnv: true` prevents later reads from bypassing validated values.
-Health is process liveness, never provider readiness. Catalog is configuration,
-never a live quota/availability probe.
+Startup validates environment → constructs modules/SDK clients → configures HTTP
+→ listens on loopback. All four provider settings absent disables that provider;
+partial/unapproved configuration fails before listening. At least one is required.
+Health/catalog never probe quota or availability. ConfigService cannot fall back
+to later unvalidated process environment values.
 
-Singleton objects retain only dependencies/configuration. Prompts and messages
-exist transiently for one generation; no guest history or raw-content logs are
-created. Both providers receive the same unchanged server prompt v1. Clients
-cannot supply system roles, history, vendor IDs, endpoints or generation options.
-No errors trigger retry/fallback. SDK errors are rebuilt without raw causes,
-headers or bodies; the global filter also sanitizes parser/unknown failures.
+Each turn holds input, selected pairs and candidate transiently. Singleton classes
+retain dependencies/configuration only. No guest history, accounts or raw-content
+logs exist. History and candidate are untrusted data. Output is buffered until
+review permits delivery; server templates replace unsafe/rejected text. SDK and
+parser failures are rebuilt without sensitive payloads. Deadlines bound local
+waiting, not provider-side computation or billing. Browser disconnect propagation
+and streaming are deferred.
 
-Provider policy blocks are normalized before any text is returned. The application
-uses a [server-owned safe response](../../src/modules/chat/application/prompts/provider-block.response.ts),
-including conditional urgent-care guidance. This does not constitute a classifier
-or a semantic output safety check. Unknown/malformed/truncated responses fail.
-HTTP disconnect cancellation remains deferred. See [failure semantics](../api/chat.md).
-
-## Verification
-
-[Configuration tests](../../src/config/environment.spec.ts),
-[registry tests](../../src/modules/llm/configured-model-registry.spec.ts),
-[use-case tests](../../src/modules/chat/application/use-cases/send-message.use-case.spec.ts),
-[Groq tests](../../src/modules/llm/adapters/groq.adapter.spec.ts) and
-[Gemini tests](../../src/modules/llm/adapters/gemini.adapter.spec.ts) cover the core
-boundaries with synthetic fixtures. [HTTP tests](../../test/chat.e2e-spec.ts)
-override `MODEL_REGISTRY` with fake generators. [Bootstrap tests](../../test/bootstrap.e2e-spec.ts)
-exercise real composition for all enabled-provider combinations and block fetch.
-[Health tests](../../test/health.e2e-spec.ts) preserve liveness, prefix and CORS.
-
-Mock replacement changes wiring without changing the use case. Deterministic tests
-verify software contracts, not live provider behavior or medical safety. The next
-phase is context and evaluated guardrails; it has not been implemented here.
+The [ADR](../adr/003-stateless-guardrail-pipeline.md) records why separate capabilities
+and pre-delivery review were chosen. [Chat module](../modules/chat.md) and
+[learning guides](../learning/guardrails.md) link tests and safety limitations.

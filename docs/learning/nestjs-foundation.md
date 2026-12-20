@@ -81,16 +81,14 @@ For a setting-by-setting explanation with examples, see
 
 ## Implemented extension: an application-owned LLM port
 
-Phase 3 uses plain TypeScript message/catalog use cases, `ModelRegistryPort`,
-`TextGenerationPort` and Groq/Gemini adapters. Use cases depend on application
-contracts, not SDKs or adapters.
+Phase 4 uses plain TypeScript message/catalog use cases, `ModelRegistryPort`,
+`TextGenerationPort`, `StructuredDecisionPort` and Groq/Gemini adapters. Use cases depend on application contracts, not SDKs or adapters.
 A single runtime symbol and module factories wire them together. The
 [architecture guide](../architecture/overview.md#di-binding) explains interface
 erasure and DIP; the [multi-provider guide](multi-provider-llm.md) includes a DI exercise.
 
 HTTP tests set synthetic provider settings before importing `AppModule` and
-override the registry token. Shared HTTP setup now applies DTO validation and sanitized
-errors. Startup requires at least one provider, but constructing clients and
+override the registry token. Shared HTTP setup applies a bounded JSON parser, nested DTO validation and sanitized errors. The current chat flow is documented in [guardrails](guardrails.md). Startup requires at least one provider, but constructing clients and
 querying health make no external calls.
 
 ## Common mistakes and self-check

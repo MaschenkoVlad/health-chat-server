@@ -16,3 +16,8 @@ process.env.GEMINI_MAX_OUTPUT_TOKENS = '512';
 globalThis.fetch = jest.fn(() =>
   Promise.reject(new Error('External fetch is disabled in E2E tests.')),
 );
+
+process.env.CHAT_TURN_TIMEOUT_MS = '60000';
+process.env.CHAT_CONTEXT_BUDGET = '65536';
+process.env.CHAT_DECISION_MAX_OUTPUT_TOKENS = '2048';
+process.env.CHAT_REVIEW_MAX_OUTPUT_TOKENS = '2048';

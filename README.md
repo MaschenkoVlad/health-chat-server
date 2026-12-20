@@ -1,20 +1,20 @@
 # Health & Beauty AI Assistant — Backend
 
-Phase 3 adds Gemini and explicit model selection to the existing single-turn
-NestJS REST chat. Groq remains the default when configured. The separate Vue
-frontend communicates through the [canonical chat contract](docs/api/chat.md);
-its repository has not been changed.
+Phase 4 adds bounded, stateless multi-turn context, structured input classification
+and pre-delivery output review to the Groq/Gemini NestJS chat. The separate Vue
+frontend uses the [canonical contract](docs/api/chat.md); its repository is unchanged.
 
 **Local educational prototype only. Public deployment is not permitted yet.**
-The app binds to `127.0.0.1`. Prompt instructions and provider filters do not
-establish medical safety, topic enforcement or injection resistance. Use synthetic
-examples. No database, history, authentication, streaming, classifier, tools or RAG
-is implemented. Next learning step: context and guardrails.
+The app binds to `127.0.0.1`. Guardrails are probabilistic, not a medical safety or
+injection-resistance guarantee. Use synthetic content only. No database, persistent
+history, authentication, streaming, tools, agent loop or RAG is implemented.
 
 ## Prerequisites and versions
 
 Use Node.js 22.15.0 or a newer 22.x release and npm 10.9.2 or a newer 10.x release.
-Checks use Node 22.15.0/npm 10.9.2. Direct versions are pinned in
+Validation used Node 22.15.0/npm 10.9.2 for unit tests and compiler/style/build
+checks. HTTP/E2E tests ran on Node 26.13.1/npm 11.20.0; their repeat on Node 22
+was not permitted outside the sandbox. The declared toolchain is unchanged. Direct versions are pinned in
 [package.json](package.json), with the npm [lockfile](package-lock.json).
 
 | Component                                   | Installed version        |
@@ -56,11 +56,10 @@ this exercise; verify your account's free-tier access before sending requests.
   [active rate limits](https://aistudio.google.com/rate-limit). This uses the
   Gemini Developer API, not Vertex AI.
 
-These are the only approved vendor IDs. They were checked against official model,
-pricing and API documentation on **2026-12-07**. Public catalog presence does not
-prove access or remaining quota in your account. Gemini's pricing lists free-tier
-text usage for this model, subject to limits. Details and verification sources are
-in the [multi-provider guide](docs/learning/multi-provider-llm.md#verified-models-and-account-checks).
+These are the only approved vendor IDs. Text/structured capabilities were checked
+against official documentation on **2026-12-15**. Public listings do not prove
+account access, available quota or free-tier eligibility. Details and account
+checks are in the [multi-provider guide](docs/learning/multi-provider-llm.md#verified-configuration-and-capabilities).
 Changing the allowlist requires reviewing model parameters and tests.
 
 ```sh
@@ -87,25 +86,28 @@ the catalog returns HTTP 200:
 }
 ```
 
-The following optional commands each send **one real request**, consuming provider
+The following optional commands each send **one HTTP turn and up to three real
+provider requests**, consuming provider
 quota and potentially incurring cost depending on account settings. They are
 provided for manual use; no live requests were executed during implementation.
 Agents require explicit authorization before running them.
 
 ```sh
-curl -i http://127.0.0.1:3000/api/chat/message \
+curl --max-time 70 -i http://127.0.0.1:3000/api/chat/message \
   -H 'Content-Type: application/json' \
   -d '{"message":"What is a moisturizer?","modelId":"groq-default"}'
 
-curl -i http://127.0.0.1:3000/api/chat/message \
+curl --max-time 70 -i http://127.0.0.1:3000/api/chat/message \
   -H 'Content-Type: application/json' \
   -d '{"message":"What is a moisturizer?","modelId":"gemini-default"}'
 ```
 
-Success is HTTP **200**, `{"answer":"..."}`. Phase 2 `{ "message": "..." }`
+Success is HTTP **200**, `{"answer":"...","outcome":"answer"}`. Other safe
+outcomes are `refusal`, `clarification`, and `safety`, also with HTTP 200. Phase 2 `{ "message": "..." }`
 requests remain valid and use the server default. The frontend must send public
-aliases, never vendor IDs. Every request is independent: displayed chat history
-is not sent to either model. Exact errors and safety-block behavior are documented
+aliases, never vendor IDs. Every request is independent: optional `history` supplies at most four complete
+user/assistant pairs; the backend validates and selects recent pairs within its
+budget. History is untrusted, including assistant-role entries. It is not persisted. Exact errors and safety-block behavior are documented
 in [docs/api/chat.md](docs/api/chat.md).
 
 For a compiled local run, use `npm run build` then `npm run start:prod`.
@@ -113,18 +115,22 @@ The script name does not authorize public deployment. Stop with Ctrl+C.
 
 ## Environment configuration
 
-| Variable                   | Default                         | Validation                                                      |
-| -------------------------- | ------------------------------- | --------------------------------------------------------------- |
-| `PORT`                     | `3000` when absent              | Decimal integer 1..65535.                                       |
-| `FRONTEND_ORIGIN`          | CORS disabled when absent/empty | One exact serialized HTTP(S) origin.                            |
-| `GROQ_API_KEY`             | None                            | Required if any Groq setting exists; nonempty, no whitespace.   |
-| `GROQ_MODEL`               | None                            | Exactly `openai/gpt-oss-20b` when Groq is configured.           |
-| `GROQ_TIMEOUT_MS`          | `20000` for enabled Groq        | Decimal integer 1000..60000.                                    |
-| `GROQ_MAX_OUTPUT_TOKENS`   | `512` for enabled Groq          | Decimal integer 1..2048; includes reasoning.                    |
-| `GEMINI_API_KEY`           | None                            | Required if any Gemini setting exists; nonempty, no whitespace. |
-| `GEMINI_MODEL`             | None                            | Exactly `gemini-3.5-flash-lite` when Gemini is configured.      |
-| `GEMINI_TIMEOUT_MS`        | `20000` for enabled Gemini      | Decimal integer 1000..60000.                                    |
-| `GEMINI_MAX_OUTPUT_TOKENS` | `512` for enabled Gemini        | Decimal integer 1..2048; thinking may consume output budget.    |
+| Variable                          | Default                         | Validation                                                                              |
+| --------------------------------- | ------------------------------- | --------------------------------------------------------------------------------------- |
+| `PORT`                            | `3000` when absent              | Decimal integer 1..65535.                                                               |
+| `FRONTEND_ORIGIN`                 | CORS disabled when absent/empty | One exact serialized HTTP(S) origin.                                                    |
+| `GROQ_API_KEY`                    | None                            | Required if any Groq setting exists; nonempty, no whitespace.                           |
+| `GROQ_MODEL`                      | None                            | Exactly `openai/gpt-oss-20b` when Groq is configured.                                   |
+| `GROQ_TIMEOUT_MS`                 | `20000` for enabled Groq        | Decimal integer 1000..60000.                                                            |
+| `GROQ_MAX_OUTPUT_TOKENS`          | `512` for enabled Groq          | Decimal integer 1..2048; includes reasoning.                                            |
+| `GEMINI_API_KEY`                  | None                            | Required if any Gemini setting exists; nonempty, no whitespace.                         |
+| `GEMINI_MODEL`                    | None                            | Exactly `gemini-3.5-flash-lite` when Gemini is configured.                              |
+| `GEMINI_TIMEOUT_MS`               | `20000` for enabled Gemini      | Decimal integer 1000..60000.                                                            |
+| `GEMINI_MAX_OUTPUT_TOKENS`        | `512` for enabled Gemini        | Decimal integer 1..2048; thinking may consume output budget.                            |
+| `CHAT_TURN_TIMEOUT_MS`            | `60000`                         | Decimal integer 1000..60000 for the entire turn; client default 70000 ms.               |
+| `CHAT_CONTEXT_BUDGET`             | `65536`                         | Estimated per-call input + reservations; 8192..98304, also must fit fixed review costs. |
+| `CHAT_DECISION_MAX_OUTPUT_TOKENS` | `2048`                          | Decimal integer 1024..4096; includes reasoning/thinking allowance.                      |
+| `CHAT_REVIEW_MAX_OUTPUT_TOKENS`   | `2048`                          | Decimal integer 1024..4096; includes reasoning/thinking allowance.                      |
 
 There are no enable flags. A provider is disabled only when **all four of its
 settings are absent**. Any supplied setting, including an empty value or a budget
@@ -138,6 +144,16 @@ Numeric settings reject empty, signed, fractional, exponential and whitespace-pa
 values. Gemini uses minimal thinking with thoughts excluded, not a promise of zero
 thinking tokens. A short budget can still truncate output, returning 502.
 
+Both approved models support native schema-constrained decisions. Classification,
+generation and review use the same selected adapter/model. There is no structured
+model substitution, cross-provider fallback or automatic retry. See
+[verified capabilities](docs/learning/structured-outputs.md#verified-provider-mapping).
+Context budgeting reserves a worst-case serialized 8000-unit candidate for review;
+oldest complete pairs are dropped until every call fits. Impossible fixed costs
+fail startup; an oversized current turn for an otherwise valid budget returns 400.
+[Context estimation](docs/learning/context-management.md) distinguishes the UTF-8
+heuristic from actual tokens and reported usage.
+
 `ConfigModule` reads `.env` from the repository root; process settings take
 precedence. Restart after changes. Validated configuration is used without later
 fallback to unvalidated process values. Real keys were neither read nor created.
@@ -150,6 +166,13 @@ abuse protection. See the [health contract](docs/api/health.md#cors).
 
 ## Checks
 
+Verification on 2026-12-15: **330 unit tests passed** on Node 22.15.0/npm 10.9.2,
+including installed-SDK wire tests with in-memory fetch. Typecheck, lint, build,
+format check, diff whitespace check and local documentation links passed. Unit
+tests used `--watchman=false` inside the sandbox. The earlier HTTP/E2E run passed
+**143 tests** on Node 26.13.1/npm 11.20.0; repetition on Node 22 was not permitted
+outside the sandbox. No live-provider or separate-frontend integration test ran.
+
 ```sh
 npm run typecheck
 npm run lint
@@ -160,16 +183,19 @@ npm run build
 ```
 
 Unit tests use synthetic ports and mocked SDKs. HTTP tests replace `MODEL_REGISTRY`
-with configured fake generators, and block external fetches. Bootstrap tests use
+with configured fake text/decision capabilities, and block external fetches.
+Unit tests also block external fetch unless a test explicitly supplies an in-memory response. Bootstrap tests use
 the real composition for Groq-only, Gemini-only and both, with synthetic settings;
 they verify catalog/health never perform inference. Tests do not require real
 secrets. Both bootstrap and E2E share [configureApp](src/configure-app.ts).
 Local socket/Watchman access may require sandbox permission; `--watchman=false`
 can be supplied to Jest when needed.
 
-The installed Gemini SDK was also exercised with an in-memory `fetch` replacement:
-request serialization, completed-text normalization and a single attempt on 429
-were verified without network traffic. This is not a live integration test.
+Installed SDK [wire tests](src/modules/llm/adapters/provider-wire.spec.ts) exercise
+both SDKs with in-memory `fetch`: structured schema serialization and one attempt
+on 429. This is not a live integration test. See the
+[synthetic evaluation procedure](docs/learning/guardrails.md#opt-in-live-evaluation-procedure);
+live requests are manual, capped and never part of CI.
 
 `npm test`, `test:watch`, `test:cov`, `format` and `lint:fix` remain available.
 The latter two rewrite files; check scripts do not. Agent instructions are excluded
@@ -178,13 +204,21 @@ from formatting.
 The 2026-12-07 audit found **0 production vulnerabilities** and **20 development
 findings** (19 moderate, 1 critical). The critical finding concerns Windows command
 injection in existing `cross-spawn` 7.0.6; that version was already in the Phase 2
-lockfile. No forced audit fix, unrelated dependency upgrade or override was applied.
+lockfile. That audit was not rerun in Phase 4. No forced audit fix, unrelated
+dependency upgrade or override was applied.
 
 ## Documentation and limitations
 
 - [Frontend chat contract](docs/api/chat.md) and [health contract](docs/api/health.md)
 - [Architecture and DI](docs/architecture/overview.md)
+- [Call sequence and viewing Mermaid diagrams in the editor](docs/architecture/overview.md#viewing-these-diagrams-in-an-editor)
+- [Context budget flow and worked calculations](docs/learning/context-management.md#selection-flow)
 - [Chat module](docs/modules/chat.md)
+- [Prompt engineering](docs/learning/prompt-engineering.md)
+- [Structured outputs](docs/learning/structured-outputs.md)
+- [Context management](docs/learning/context-management.md)
+- [Guardrails and evaluation](docs/learning/guardrails.md)
+- [Stateless pipeline decision](docs/adr/003-stateless-guardrail-pipeline.md)
 - [Multi-provider mechanisms and fake-adapter exercise](docs/learning/multi-provider-llm.md)
 - [Groq integration details](docs/learning/llm-integration.md)
 - [NestJS foundation](docs/learning/nestjs-foundation.md)
@@ -196,4 +230,8 @@ No live generation or account-specific quota was verified. No billing changes,
 commits, pushes or deployments were performed. Backend statelessness does not
 imply zero provider retention; review [privacy and terms](docs/learning/multi-provider-llm.md#safety-and-privacy).
 There is no retry, cross-provider fallback, usage reporting or idempotency guarantee.
-Local cancellation cannot guarantee upstream execution or charging stopped.
+Local cancellation cannot guarantee upstream execution or charging stopped. No
+request rate limiter was added; loopback binding and per-turn bounds do not protect
+a public service from concurrent abuse. Browser disconnect propagation is deferred.
+The next learning topic is streaming and its output-review timing trade-off;
+Phase 5 has not been started.

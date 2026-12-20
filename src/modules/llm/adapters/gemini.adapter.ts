@@ -5,6 +5,7 @@ import {
   type GenerateContentResponse,
   GoogleGenAI,
   ThinkingLevel,
+  type Content,
 } from '@google/genai';
 import type { GeminiConfiguration } from '../../../config/environment';
 import { TextGenerationError } from '../../chat/application/ports/text-generation.error';
@@ -12,7 +13,15 @@ import type {
   TextGenerationPort,
   TextGenerationRequest,
   TextGenerationResult,
+  CallOptions,
 } from '../../chat/application/ports/text-generation.port';
+import type {
+  StructuredDecisionPort,
+  StructuredDecisionRequest,
+} from '../../chat/application/ports/structured-decision.port';
+import { DECISION_SCHEMAS } from './decision-schemas';
+import { withProviderDeadline } from './provider-deadline';
+import { CHAT_LIMITS } from '../../chat/application/context/dialogue';
 
 const promptPolicyBlocks = new Set([
   BlockedReason.SAFETY,
@@ -32,7 +41,9 @@ const responsePolicyBlocks = new Set([
  * makes no requests. Local abort does not guarantee service-side cancellation.
  * @see docs/learning/multi-provider-llm.md
  */
-export class GeminiAdapter implements TextGenerationPort {
+export class GeminiAdapter
+  implements TextGenerationPort, StructuredDecisionPort
+{
   private readonly client: GoogleGenAI;
 
   constructor(private readonly config: GeminiConfiguration) {
@@ -48,38 +59,76 @@ export class GeminiAdapter implements TextGenerationPort {
     });
   }
 
-  /** Maps one message and the shared prompt to generateContent, with a full-call deadline.
+  /** Maps history/current input and separate policy to generateContent with a deadline.
    * @throws TextGenerationError without provider payloads, headers or causes.
    */
   async generate(
     request: TextGenerationRequest,
   ): Promise<TextGenerationResult> {
-    const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const deadline = new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(() => {
-        reject(new TextGenerationError('timeout'));
-        controller.abort();
-      }, this.config.GEMINI_TIMEOUT_MS);
-    });
+    return this.complete(
+      request.systemPrompt,
+      [
+        ...(request.history ?? []).map((turn) => ({
+          role: turn.role === 'assistant' ? 'model' : 'user',
+          parts: [{ text: turn.content }],
+        })),
+        { role: 'user', parts: [{ text: request.userMessage }] },
+      ],
+      this.config.GEMINI_MAX_OUTPUT_TOKENS,
+      request,
+    );
+  }
+
+  /** Uses schema-constrained generateContent JSON, never a prose-extraction fallback. */
+  async decide(
+    request: StructuredDecisionRequest,
+  ): Promise<TextGenerationResult> {
+    return this.complete(
+      request.systemPrompt,
+      [{ role: 'user', parts: [{ text: request.data }] }],
+      request.maxOutputTokens,
+      request,
+      DECISION_SCHEMAS[request.kind],
+    );
+  }
+
+  private async complete(
+    systemPrompt: string,
+    contents: Content[],
+    maxOutputTokens: number,
+    options: CallOptions,
+    schema?: Record<string, unknown>,
+  ): Promise<TextGenerationResult> {
     try {
-      const response = await Promise.race([
-        this.client.models.generateContent({
-          model: this.config.GEMINI_MODEL,
-          contents: [{ role: 'user', parts: [{ text: request.userMessage }] }],
-          config: {
-            systemInstruction: request.systemPrompt,
-            maxOutputTokens: this.config.GEMINI_MAX_OUTPUT_TOKENS,
-            thinkingConfig: {
-              thinkingLevel: ThinkingLevel.MINIMAL,
-              includeThoughts: false,
+      const response = await withProviderDeadline(
+        this.config.GEMINI_TIMEOUT_MS,
+        options,
+        (timeout, signal) =>
+          this.client.models.generateContent({
+            model: this.config.GEMINI_MODEL,
+            contents,
+            config: {
+              systemInstruction: systemPrompt,
+              maxOutputTokens,
+              httpOptions: { timeout, retryOptions: { attempts: 1 } },
+              ...(schema
+                ? {
+                    responseMimeType: 'application/json',
+                    responseJsonSchema: schema,
+                  }
+                : {}),
+              thinkingConfig: {
+                thinkingLevel: ThinkingLevel.MINIMAL,
+                includeThoughts: false,
+              },
+              abortSignal: signal,
             },
-            abortSignal: controller.signal,
-          },
-        }),
-        deadline,
-      ]);
-      return this.normalizeResponse(response);
+          }),
+      );
+      return this.normalizeResponse(
+        response,
+        schema ? 4096 : CHAT_LIMITS.answer,
+      );
     } catch (error: unknown) {
       if (error instanceof TextGenerationError) throw error;
       if (
@@ -101,14 +150,12 @@ export class GeminiAdapter implements TextGenerationPort {
       if (error instanceof TypeError)
         throw new TextGenerationError('unavailable');
       throw new TextGenerationError('upstream_failure');
-    } finally {
-      clearTimeout(timer);
-      controller.abort();
     }
   }
 
   private normalizeResponse(
     response: GenerateContentResponse,
+    maxLength: number,
   ): TextGenerationResult {
     const blockReason = response?.promptFeedback?.blockReason;
     if (blockReason && promptPolicyBlocks.has(blockReason))
@@ -150,12 +197,13 @@ export class GeminiAdapter implements TextGenerationPort {
     }
     // Avoid response.text: its convenience getter can warn on mixed/non-text parts.
     // Never forward thought text, signatures, safety details or partial output.
-    const text = parts
+    const rawText = parts
       .filter((part) => !part.thought)
       .map((part) => part.text)
-      .join('')
-      .trim();
-    if (!text) throw new TextGenerationError('invalid_response');
+      .join('');
+    const text = rawText.trim();
+    if (!text || rawText.length > maxLength)
+      throw new TextGenerationError('invalid_response');
     return { text };
   }
 }

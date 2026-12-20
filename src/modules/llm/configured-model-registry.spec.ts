@@ -10,13 +10,26 @@ const geminiGenerate = jest.fn();
 const groq: ConfiguredModel = {
   metadata: { id: 'groq-default', provider: 'groq', label: 'Groq' },
   generator: { generate: groqGenerate },
+  decisions: { decide: jest.fn() },
+  timeoutMs: 20000,
+  maxOutputTokens: 512,
 };
 const gemini: ConfiguredModel = {
   metadata: { id: 'gemini-default', provider: 'gemini', label: 'Gemini' },
   generator: { generate: geminiGenerate },
+  decisions: { decide: jest.fn() },
+  timeoutMs: 20000,
+  maxOutputTokens: 512,
 };
 
 describe('ConfiguredModelRegistry', () => {
+  it('fails startup explicitly if a configured entry lacks structured decisions', () => {
+    const invalid = { ...groq, decisions: { ...groq.decisions } };
+    Reflect.deleteProperty(invalid.decisions, 'decide');
+    expect(() => new ConfiguredModelRegistry([invalid])).toThrow(
+      'requires same-provider structured decisions',
+    );
+  });
   it.each([
     { entries: [groq, gemini], defaultEntry: groq },
     { entries: [gemini, groq], defaultEntry: groq },
@@ -30,7 +43,7 @@ describe('ConfiguredModelRegistry', () => {
         models: entries.map((entry) => entry.metadata),
         defaultModelId: defaultEntry.metadata.id,
       });
-      expect(registry.resolve()).toBe(defaultEntry.generator);
+      expect(registry.resolve().generator).toBe(defaultEntry.generator);
       expect(groqGenerate).not.toHaveBeenCalled();
       expect(geminiGenerate).not.toHaveBeenCalled();
     },

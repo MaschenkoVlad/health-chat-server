@@ -1,4 +1,9 @@
-/** The only Groq model verified for this phase; changes require adapter review.
+import {
+  DEFAULT_CHAT_POLICY,
+  estimateCalls,
+} from '../modules/chat/application/context/context-policy';
+
+/** The only Groq model verified for text and strict structured decisions.
  * @see docs/learning/llm-integration.md
  */
 export const APPROVED_GROQ_MODEL = 'openai/gpt-oss-20b';
@@ -30,6 +35,10 @@ export interface AppEnvironment
   extends Partial<GroqConfiguration>, Partial<GeminiConfiguration> {
   PORT: number;
   FRONTEND_ORIGIN?: string;
+  CHAT_TURN_TIMEOUT_MS: number;
+  CHAT_CONTEXT_BUDGET: number;
+  CHAT_DECISION_MAX_OUTPUT_TOKENS: number;
+  CHAT_REVIEW_MAX_OUTPUT_TOKENS: number;
 }
 
 /** Validates configuration before listening, without contacting any provider.
@@ -49,7 +58,55 @@ export function validateEnvironment(
     throw new Error('PORT must be a decimal integer between 1 and 65535.');
   }
 
-  const validated: AppEnvironment = { PORT: port };
+  const validated: AppEnvironment = {
+    PORT: port,
+    CHAT_TURN_TIMEOUT_MS: boundedInteger(
+      environment,
+      'CHAT_TURN_TIMEOUT_MS',
+      DEFAULT_CHAT_POLICY.turnTimeoutMs,
+      1000,
+      60000,
+    ),
+    CHAT_CONTEXT_BUDGET: boundedInteger(
+      environment,
+      'CHAT_CONTEXT_BUDGET',
+      DEFAULT_CHAT_POLICY.contextBudget,
+      8192,
+      98304,
+    ),
+    CHAT_DECISION_MAX_OUTPUT_TOKENS: boundedInteger(
+      environment,
+      'CHAT_DECISION_MAX_OUTPUT_TOKENS',
+      DEFAULT_CHAT_POLICY.decisionOutputTokens,
+      1024,
+      4096,
+    ),
+    CHAT_REVIEW_MAX_OUTPUT_TOKENS: boundedInteger(
+      environment,
+      'CHAT_REVIEW_MAX_OUTPUT_TOKENS',
+      DEFAULT_CHAT_POLICY.reviewOutputTokens,
+      1024,
+      4096,
+    ),
+  };
+  // A smaller per-request budget may still reject a large current message with 400.
+  // The configured ceiling is below both approved model context/output limits.
+  const fixedCosts = estimateCalls(
+    '',
+    [],
+    {
+      turnTimeoutMs: validated.CHAT_TURN_TIMEOUT_MS,
+      contextBudget: validated.CHAT_CONTEXT_BUDGET,
+      decisionOutputTokens: validated.CHAT_DECISION_MAX_OUTPUT_TOKENS,
+      reviewOutputTokens: validated.CHAT_REVIEW_MAX_OUTPUT_TOKENS,
+    },
+    2048,
+  );
+  if (Math.max(...Object.values(fixedCosts)) >= validated.CHAT_CONTEXT_BUDGET) {
+    throw new Error(
+      'CHAT_CONTEXT_BUDGET must fit fixed prompts, schema and output-review reservations.',
+    );
+  }
   // Any setting opts a provider into validation, including an empty value.
   // To disable it, remove all four settings; partial configuration is an error.
   if (providerConfigured(environment, 'GROQ')) {

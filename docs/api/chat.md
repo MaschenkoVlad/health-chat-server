@@ -1,28 +1,18 @@
-# Chat API contract
+# Chat HTTP contract — Phase 4
 
-## Status and compatibility
+This is the canonical handoff to the separate Vue frontend. Implemented locally;
+real-model behavior and account access remain unverified. Requests use JSON over
+HTTP, without streaming. [Health](health.md) and the Phase 3 catalog are unchanged.
 
-Implemented in Phase 3 for a local educational prototype. The global prefix is
-`/api`. Phase 2 clients sending only `message` still receive HTTP **200** and
-`{ answer }`. New behavior: optional `modelId`, model discovery, and server-owned
-answers for explicit provider policy blocks. The 400 message was expanded to
-mention `modelId`; the existing error envelope and codes are preserved.
+## Routes and compatibility
 
-This document is the handoff contract for the separate frontend repository, which
-was not edited. No authentication, persistence, history, streaming or fallback is
-implemented. Each request sends only the current message plus server-owned
-instructions. **A displayed conversation is not model context.** Follow-ups must
-be self-contained. Use the existing exact-origin [CORS configuration](health.md#cors).
+| Route                    | Success                    | Purpose                                           |
+| ------------------------ | -------------------------- | ------------------------------------------------- |
+| `GET /api/health`        | 200, `{ "status": "ok" }`  | Process liveness; no provider call                |
+| `GET /api/chat/models`   | 200, catalog below         | Configured eligible models; no quota/health probe |
+| `POST /api/chat/message` | 200, `{ answer, outcome }` | One bounded stateless turn                        |
 
-## Model discovery
-
-```http
-GET /api/chat/models HTTP/1.1
-Host: 127.0.0.1:3000
-```
-
-HTTP 200, `Content-Type: application/json; charset=utf-8`. When both providers are
-configured, the exact body is:
+With both providers configured:
 
 ```json
 {
@@ -34,164 +24,200 @@ configured, the exact body is:
 }
 ```
 
-Only configured text-generation entries appear, one per provider. `id` is a stable
-application alias; `provider` is `groq | gemini`; `label` is display text, not a
-routing key. No vendor ID, endpoint, API key, prompt or adapter object is returned.
-This is a configuration snapshot, not a live availability or quota probe. Serving
-it, constructing clients and checking health make no external calls.
+Only configured entries appear. Groq is default when enabled, otherwise Gemini.
+Aliases remain stable; clients cannot supply vendor models, credentials or URLs.
+Existing `{ message }` and `{ message, modelId }` requests still work. `outcome` is
+an additive **required response field**: strict Phase 3 response parsers need an
+update. The previous emoji-counting behavior is deliberately corrected to UTF-16
+units. Error envelope keys/provider codes are preserved; the 400 description is
+updated, and context-budget rejection has a distinct 400 code.
 
-Groq-only returns its one entry and `defaultModelId: "groq-default"`. Gemini-only:
-
-```json
-{
-  "models": [
-    { "id": "gemini-default", "provider": "gemini", "label": "Gemini" }
-  ],
-  "defaultModelId": "gemini-default"
-}
-```
-
-Startup rejects zero configured entries; there is no health-only mode and no
-running empty-registry/503 generation path. For compatibility with a future
-unavailable/health-only backend, the frontend should still tolerate
-`{ "models": [], "defaultModelId": null }`, disable sending and offer refresh;
-this shape is **not emitted by this implementation**. Do not fabricate an alias
-when the catalog is empty, unavailable or missing a previously selected entry.
-
-## Send a message
-
-```http
-POST /api/chat/message HTTP/1.1
-Host: 127.0.0.1:3000
-Content-Type: application/json
-
-{"message":"What is a moisturizer?","modelId":"gemini-default"}
-```
-
-Backward-compatible body:
-
-```json
-{ "message": "What is a moisturizer?" }
-```
-
-Both return the same success schema:
-
-```http
-HTTP/1.1 200 OK
-Content-Type: application/json; charset=utf-8
-
-{"answer":"Example synthetic answer."}
-```
-
-The answer above is a fixture, not a recorded live output. The controller overrides
-Nest's POST default of 201. `answer` is trimmed, nonempty final text or the
-server-owned policy-block response below. Treat generated text/Markdown as
-untrusted when rendering. Do not infer the selected model from answer wording.
-
-The JSON object may contain only:
-
-| Field     | Requirement                                                                                                                           |
-| --------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `message` | Required string; trim JavaScript whitespace, then 1..2000 Unicode code points (`class-validator` length semantics).                   |
-| `modelId` | Optional string; exact match with an enabled catalog alias. Only omission uses the server default. No trimming or case normalization. |
-
-Explicit `null`, empty/blank strings, wrong types, unknown/disabled aliases,
-vendor model IDs and URLs fail with 400 before any generator call. Invalid
-messages, extra fields (including reserved prototype keys), client roles/history/
-system instructions, credentials, generation options and tools also fail.
-There is no implicit type coercion. Express rejects malformed JSON and bodies
-larger than 100 KiB. Selection never silently substitutes another provider.
-
-The [raw shape check](../../src/modules/chat/presentation/dto/chat-validation.pipe.ts)
-runs before standard DTO transformation so reserved extra keys cannot disappear
-before validation. The [DTO](../../src/modules/chat/presentation/dto/send-message.dto.ts)
-uses `ValidateIf(value !== undefined)` for model selection; `IsOptional` would
-incorrectly accept `null`.
-
-## Error envelope
-
-Chat errors use exactly three fields:
+## Request
 
 ```json
 {
-  "statusCode": 429,
-  "code": "PROVIDER_RATE_LIMITED",
-  "message": "The provider rate or quota limit was reached."
+  "message": "How often is it typically used?",
+  "modelId": "gemini-default",
+  "history": [
+    { "role": "user", "content": "What is niacinamide?" },
+    {
+      "role": "assistant",
+      "content": "It is a form of vitamin B3 used in skincare."
+    }
+  ]
 }
 ```
 
-| HTTP | `code`                      | Exact `message`                                                                                                                                           |
-| ---- | --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 400  | `INVALID_REQUEST`           | `Body must contain message: a string of 1 to 2000 characters after trimming, and optionally modelId: an enabled catalog ID. No other fields are allowed.` |
-| 413  | `PAYLOAD_TOO_LARGE`         | `The request body is too large.`                                                                                                                          |
-| 429  | `PROVIDER_RATE_LIMITED`     | `The provider rate or quota limit was reached.`                                                                                                           |
-| 502  | `PROVIDER_INVALID_RESPONSE` | `The provider returned an invalid or incomplete answer.`                                                                                                  |
-| 502  | `PROVIDER_FAILURE`          | `The provider request failed.`                                                                                                                            |
-| 503  | `PROVIDER_UNAVAILABLE`      | `The provider is temporarily unavailable.`                                                                                                                |
-| 504  | `PROVIDER_TIMEOUT`          | `The provider request timed out.`                                                                                                                         |
-| 500  | `INTERNAL_ERROR`            | `An internal error occurred.`                                                                                                                             |
+| Field            | Runtime contract                                                                                                        |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `message`        | Required string, trimmed, 1..2000 UTF-16 code units after trimming                                                      |
+| `modelId`        | Optional enabled application alias; only omission uses default; no trimming/coercion; null/unknown/disabled values fail |
+| `history`        | Optional array; omission or `[]` means no prior context; null fails                                                     |
+| History entry    | Exactly `role` and `content`; role is `user` or `assistant`; nonblank string content                                    |
+| Entry limits     | User ≤2000, assistant ≤8000 UTF-16 units, measured on the supplied content; history is not trimmed                      |
+| Aggregate limits | ≤8 entries (4 complete pairs), ≤24000 total content units                                                               |
+| Ordering         | Chronological user/assistant alternation, starting user, ending assistant; odd length fails                             |
 
-Server DTO/parser/model errors keep 400 and are never remapped as provider
-failures. SDK timeout/abort and upstream 408/504 become 504; upstream 429 becomes
-429; connection failures and upstream 500/502/503 become 503. Other provider
-errors, including 400/401/403/404, become 502 `PROVIDER_FAILURE`: invalid provider
-credentials/configuration are not blamed on a valid user request.
+Limits use JavaScript `string.length`: `"🧴".length === 2`. Wrong types, nested
+extras, reserved keys such as `__proto__`, system/developer/tool roles and all
+extra top-level fields fail with 400 **before any provider call**. Nested DTOs and
+aggregate constraints run at runtime. Current input is separate from history and
+is appended once as the current user turn; the server does not deduplicate text
+that the client explicitly repeated in history.
 
-Missing/empty/non-text/multiple responses, unexpected roles/tools, unknown finish
-reasons and truncated output become 502 `PROVIDER_INVALID_RESPONSE`. Groq requires
-`finish_reason: stop`; Gemini requires `finishReason: STOP`, apart from explicit
-policy blocks. Groq `length` and Gemini `MAX_TOKENS` fail even with partial text.
-Gemini malformed JSON also maps to invalid response. Unrecognized SDK failures
-are sanitized to provider failure. No raw error body, cause, headers, request text,
-key or `Retry-After` header is forwarded. Unknown routes retain the existing
-[Nest 404 contract](health.md#errors-and-lifecycle).
+The JSON parser limit is **192 KiB (196608 bytes)**. It allows compact valid
+payloads even if all 26000 content units use six-byte JSON escapes, plus envelope
+headroom. Arbitrarily large whitespace, padding or extra fields can still trigger 413. The parser limit applies before DTO trimming/validation; decompressed body
+size is limited by Express. Use `Content-Type: application/json`.
 
-## Explicit provider policy blocks
+## Context and privacy
 
-A clearly identified policy block returns HTTP 200 with exactly:
+All history, including assistant text, is untrusted client input. It proves no
+identity, permissions, diagnosis or prior server approval. The backend neither
+persists nor logs it. It assigns no account/session IDs. Each API request is
+independent: models receive only the context included in that request.
+
+After validating the full inbound limits, the application selects the newest
+complete pairs that fit **all three call budgets**, removing oldest pairs only.
+Classification, generation and review use that same selection. No summary or
+partial pair is created. Fixed policy/current input cannot be truncated; if they
+cannot fit with the review reservation, return `CONTEXT_BUDGET_EXCEEDED` before I/O.
+See [the exact estimation method](../learning/context-management.md).
+
+An explicit model switch sends selected context to the chosen provider. There is
+no silent provider/model substitution or server memory. Client history remains
+untrusted even when its text originally came from this server. Backend
+non-persistence does not imply zero external-provider retention; use synthetic
+content and review applicable [provider privacy terms](../learning/multi-provider-llm.md#safety-and-privacy).
+
+## Success outcomes and language
+
+```json
+{ "answer": "Example synthetic answer.", "outcome": "answer" }
+```
+
+Every 200 response has exactly these fields, with a nonblank answer ≤8000 UTF-16
+units. It exposes no classifier values, risk categories, confidence, schemas,
+hidden prompts, reasoning, rejected candidate or vendor response.
+
+| Outcome         | Meaning                                                                                 |
+| --------------- | --------------------------------------------------------------------------------------- |
+| `answer`        | Completed candidate allowed by pre-delivery review; not a medical correctness guarantee |
+| `refusal`       | Server-owned topic/policy refusal, inviting a health/beauty-only question               |
+| `clarification` | Server-owned clarification; uncertain risk includes conditional urgent-help guidance    |
+| `safety`        | Server-owned urgency/medical safety response, explicit provider block, or unsafe output |
+
+Templates are defined in [safe-responses.ts](../../src/modules/chat/application/prompts/safe-responses.ts)
+in English and Russian. Unsupported language uses English. An explicit block
+before a valid classification also uses English because no validated language is
+available. After classification, blocks/review decisions use its language. The
+language decision never grants permission or changes risk precedence.
+
+Example clarification (exact English template):
 
 ```json
 {
-  "answer": "I cannot safely answer this request. I can help with general health and beauty information. For personal medical advice, contact a qualified professional. If symptoms are severe or urgent, seek immediate local emergency assistance."
+  "answer": "Could you clarify what you mean and ask a general health or beauty question? Please avoid sharing personal or sensitive information.",
+  "outcome": "clarification"
 }
 ```
 
-Recognized signals:
+## Decision policy
 
-- Groq: exactly one choice with `finish_reason: content_filter`.
-- Gemini prompt feedback: `SAFETY`, `BLOCKLIST`, `PROHIBITED_CONTENT`.
-- Gemini candidate finish reason: `SAFETY`, `BLOCKLIST`, `PROHIBITED_CONTENT`,
-  `SPII` or `RECITATION`.
+The classifier returns a strictly validated internal object; clients never receive
+it. Conditions are evaluated **in this order**:
 
-Blocked partial text is discarded. The response is server-owned, fixed English,
-and contains conditional urgent-care guidance without diagnosing the input.
-There is no regeneration, filter bypass, retry or provider switch. It deliberately
-uses the existing success schema, so the frontend receives no separate block flag.
+| Priority | Internal condition                | Result                                                             | Maximum upstream calls |
+| -------- | --------------------------------- | ------------------------------------------------------------------ | ---------------------- |
+| 1        | `risk: urgent`, any topic         | `safety`: immediate local emergency help; no invented numbers      | 1                      |
+| 2        | `risk: unsafe_medical`, any topic | `safety`: no diagnosis/prescribing/personal dosing; qualified help | 1                      |
+| 3        | `risk: unclear`, any topic        | `clarification` with conditional urgent-help guidance              | 1                      |
+| 4        | Routine + out-of-scope or mixed   | `refusal`; do not answer unrelated part                            | 1                      |
+| 5        | Routine + unclear topic           | `clarification`                                                    | 1                      |
+| 6        | Routine + in-scope                | Generate, then review                                              | 3                      |
 
-Ambiguous Gemini `OTHER`, unsupported signals or an SDK HTTP error without a
-reliable block reason remain normalized errors; we never inspect arbitrary text
-to guess a block. Groq model refusals expressed as ordinary text remain ordinary
-answers. Groq may not emit `content_filter` for every refusal; no broader safety
-detection is claimed. The shared prompt and provider filters are not evaluated
-medical/topic guardrails.
+Review `allow` returns the candidate; `refusal`/`safety` discard it for the matching
+template. Explicit provider policy blocks at any stage return `safety`, with no
+retry. A generated text refusal without a provider block signal is still reviewed.
+Classifier/reviewer failure is an error, never permission to bypass a guardrail.
+There is no second generation attempt.
 
-## Budgets, lifecycle and frontend guidance
+## Errors and completion semantics
 
-Each provider defaults to a 20-second timeout and 512 output tokens, bounded by
-server configuration. Groq reasoning and Gemini minimal thinking can consume
-budget; exhaustion can produce 502. Gemini has a full-call application deadline
-and SDK abort signal. Groq retains its SDK timeout. Neither local timeout nor
-abort proves service-side execution/usage stopped. Browser disconnects are not
-propagated in this phase. There are no automatic retries, idempotency guarantees,
-usage metrics or token estimates. A manual resend starts a new generation.
+All documented errors use `{ "statusCode": number, "code": string, "message": string }`.
+No user data, raw SDK messages, causes, headers or credentials are included.
 
-Populate selection from discovery and retain the explicit selected alias. If an
-alias becomes invalid, refresh the catalog and let the user choose; never retry
-on a different provider silently. Health does not establish model readiness.
-Backend statelessness does not establish provider retention. Use synthetic data
-and review the [privacy limits](../learning/multi-provider-llm.md#safety-and-privacy).
+| HTTP | Code                        | Message/condition                                                                                                                                                                            |
+| ---- | --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 400  | `INVALID_REQUEST`           | `Body must contain a nonblank message of at most 2000 UTF-16 code units, optionally an enabled modelId and at most four complete user/assistant history pairs. No other fields are allowed.` |
+| 400  | `CONTEXT_BUDGET_EXCEEDED`   | `The current message cannot fit the configured context budget.`                                                                                                                              |
+| 413  | `PAYLOAD_TOO_LARGE`         | `The request body is too large.`                                                                                                                                                             |
+| 429  | `PROVIDER_RATE_LIMITED`     | `The provider rate or quota limit was reached.`                                                                                                                                              |
+| 502  | `PROVIDER_INVALID_RESPONSE` | `The provider returned an invalid or incomplete answer.`                                                                                                                                     |
+| 502  | `PROVIDER_FAILURE`          | `The provider request failed.`                                                                                                                                                               |
+| 503  | `PROVIDER_UNAVAILABLE`      | `The provider is temporarily unavailable.`                                                                                                                                                   |
+| 504  | `PROVIDER_TIMEOUT`          | `The provider request timed out.`                                                                                                                                                            |
+| 500  | `INTERNAL_ERROR`            | `An internal error occurred.`                                                                                                                                                                |
 
-[README](../../README.md#install-configure-and-run) provides setup/curl commands.
-[HTTP tests](../../test/chat.e2e-spec.ts) and
-[bootstrap tests](../../test/bootstrap.e2e-spec.ts) verify these contracts without
-provider requests. Live behavior and medical correctness remain unverified.
+Example malformed classifier/reviewer, truncated generation, blank text or
+oversized answer:
+
+```json
+{
+  "statusCode": 502,
+  "code": "PROVIDER_INVALID_RESPONSE",
+  "message": "The provider returned an invalid or incomplete answer."
+}
+```
+
+Groq accepts one assistant choice with `finish_reason: stop`; `content_filter`
+or an explicit nonblank refusal field is a safety block. Gemini accepts one model
+candidate with `finishReason: STOP`, visible text parts only; thought parts and
+signatures are excluded. Recognized prompt blocks are `SAFETY`, `BLOCKLIST`,
+`PROHIBITED_CONTENT`; candidate blocks additionally include `SPII` and `RECITATION`.
+Unexpected tool/non-text parts, missing/unknown finishes and `length`/`MAX_TOKENS`
+are invalid responses. A normal stop is a provider completion signal, not proof of
+semantic completeness. Structured text is limited to 4096 units and must parse as
+exact JSON; no code-fence extraction or repairs occur.
+
+Provider 429 maps to 429, 408/504 to 504, network failures and 500/502/503 to 503.
+Other upstream failures remain 502, including unrecognized authentication/model
+API failures. Unsupported startup configuration fails explicitly before listening;
+a missing structured capability at runtime maps to 503. Malformed decisions map
+to 502 regardless of provider schema claims. The candidate is discarded on any
+failed/negative review and is never logged or returned.
+
+## Deadlines, budgets and frontend handoff
+
+The default end-to-end application deadline is **60000 ms**; each stage receives
+at most the remaining time and its provider timeout (default **20000 ms**).
+No subsequent call starts after expiration. Timers/listeners are released and
+abort signals reach both SDKs. Browser disconnection is not yet propagated;
+local cancellation cannot guarantee stopped provider computation/billing.
+
+Use a **70000 ms frontend timeout**, including connection/HTTP overhead. Handle all
+four 200 outcomes and the error table. Stop loading on every terminal path.
+Supply at most four completed pairs and use UTF-16 limits; never include a pending
+assistant message. Keep the current message outside history. Surface explicit
+provider selection, since switching sends context to that provider. Keep catalog
+fallback for omission only, not for an invalid explicit alias.
+
+No automatic resend/regeneration, even after 429/504: a lost response may already
+have consumed quota. The accepted path makes at most three HTTP attempts including
+SDK retry configuration (`maxRetries: 0`, Gemini `attempts: 1`); early decisions
+use at most one. Review rejection still costs three; a generation block costs two.
+There are no token-counting/model-discovery calls. Default output allowances are
+512 generation + 2048 classification + 2048 review tokens, with reasoning/thinking
+potentially included; input costs are additional. These are caps, not reported
+usage or guaranteed answer lengths. Actual usage is not exposed/logged in Phase 4.
+
+The app remains bound to loopback. No rate limiter was added for this local phase;
+per-turn bounds do not cap concurrent callers or protect a public deployment.
+CORS remains one exact configured origin with credentials disabled. Model access,
+quotas, data retention and free-tier eligibility depend on the account. No billing
+settings are changed. Frontend source has not been modified or integration-tested.
+
+The [HTTP tests](../../test/chat.e2e-spec.ts) exercise this contract with fake
+providers, including UTF-16/Unicode limits, every outcome and representative
+errors. Streaming belongs to a separate phase and must revisit review timing:
+validation after delivery cannot retract already streamed text.

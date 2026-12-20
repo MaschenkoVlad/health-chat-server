@@ -33,11 +33,33 @@ export class ChatValidationPipe extends ValidationPipe {
         value === null ||
         Array.isArray(value) ||
         Object.keys(value).some(
-          (key) => key !== 'message' && key !== 'modelId',
+          (key) => !['message', 'modelId', 'history'].includes(key),
         ) ||
         !Object.hasOwn(value, 'message'))
     ) {
       throw new BadRequestException();
+    }
+    if (
+      metadata.metatype === SendMessageDto &&
+      typeof value === 'object' &&
+      value !== null &&
+      'history' in value &&
+      Array.isArray(value.history)
+    ) {
+      for (const entry of value.history as unknown[]) {
+        if (
+          typeof entry !== 'object' ||
+          entry === null ||
+          Array.isArray(entry) ||
+          Object.keys(entry).some(
+            (key) => !['role', 'content'].includes(key),
+          ) ||
+          !Object.hasOwn(entry, 'role') ||
+          !Object.hasOwn(entry, 'content')
+        ) {
+          throw new BadRequestException();
+        }
+      }
     }
     const validated: unknown = await super.transform(value, metadata);
     return validated;

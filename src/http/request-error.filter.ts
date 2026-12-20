@@ -25,6 +25,18 @@ export class RequestErrorFilter implements ExceptionFilter {
           ? 413
           : 500;
     const response = host.switchToHttp().getResponse<Response>();
+    const mapped =
+      exception instanceof HttpException ? exception.getResponse() : undefined;
+    if (
+      statusCode === 400 &&
+      typeof mapped === 'object' &&
+      mapped !== null &&
+      'code' in mapped &&
+      mapped.code === 'CONTEXT_BUDGET_EXCEEDED'
+    ) {
+      response.status(400).json(mapped);
+      return;
+    }
     if (statusCode !== 400 && statusCode !== 413) {
       response.status(statusCode).json(
         exception instanceof HttpException
@@ -43,7 +55,7 @@ export class RequestErrorFilter implements ExceptionFilter {
       message:
         statusCode === 413
           ? 'The request body is too large.'
-          : 'Body must contain message: a string of 1 to 2000 characters after trimming, and optionally modelId: an enabled catalog ID. No other fields are allowed.',
+          : 'Body must contain a nonblank message of at most 2000 UTF-16 code units, optionally an enabled modelId and at most four complete user/assistant history pairs. No other fields are allowed.',
     });
   }
 }

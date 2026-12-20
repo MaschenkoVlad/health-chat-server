@@ -1,3 +1,8 @@
+import { DECISION_SCHEMAS } from './decision-schemas';
+import {
+  parseInputDecision,
+  parseReviewDecision,
+} from '../../chat/application/guardrails/decisions';
 import OpenAI, {
   APIError,
   APIConnectionError,
@@ -10,7 +15,10 @@ import {
 } from '../../chat/application/ports/text-generation.error';
 import { GroqAdapter } from './groq.adapter';
 
-const mockCreate = jest.fn<Promise<unknown>, [unknown]>();
+const mockCreate = jest.fn<
+  Promise<unknown>,
+  [unknown, { signal: AbortSignal; timeout: number; maxRetries: number }]
+>();
 
 jest.mock('openai', () => {
   const actual = jest.requireActual<typeof import('openai')>('openai');
@@ -58,9 +66,15 @@ const completion = (
 describe('GroqAdapter', () => {
   let adapter: GroqAdapter;
   beforeEach(() => {
+    jest.useFakeTimers();
     mockCreate.mockReset();
     jest.mocked(OpenAI).mockClear();
     adapter = new GroqAdapter(config);
+  });
+
+  afterEach(() => {
+    expect(jest.getTimerCount()).toBe(0);
+    jest.useRealTimers();
   });
 
   it('configures Groq, bounded timeout, zero retries and no SDK logs without calling the API', () => {
@@ -82,17 +96,24 @@ describe('GroqAdapter', () => {
       text: 'Synthetic answer.',
     });
     expect(mockCreate).toHaveBeenCalledTimes(1);
-    expect(mockCreate).toHaveBeenCalledWith({
-      model: APPROVED_GROQ_MODEL,
-      messages: [
-        { role: 'system', content: input.systemPrompt },
-        { role: 'user', content: input.userMessage },
-      ],
-      stream: false,
-      max_completion_tokens: 256,
-      reasoning_effort: 'low',
-      include_reasoning: false,
-    });
+    expect(mockCreate).toHaveBeenCalledWith(
+      {
+        model: APPROVED_GROQ_MODEL,
+        messages: [
+          { role: 'system', content: input.systemPrompt },
+          { role: 'user', content: input.userMessage },
+        ],
+        stream: false,
+        max_completion_tokens: 256,
+        reasoning_effort: 'low',
+        include_reasoning: false,
+      },
+      {
+        timeout: 12000,
+        maxRetries: 0,
+        signal: mockCreate.mock.calls[0][1].signal,
+      },
+    );
   });
 
   it.each([
@@ -179,4 +200,188 @@ describe('GroqAdapter', () => {
       expect(String(error)).not.toContain('Synthetic private');
     },
   );
+});
+
+describe('Groq structured decisions and context', () => {
+  const adapter = new GroqAdapter(config);
+  beforeEach(() => mockCreate.mockReset());
+  it.each(['classification', 'review'] as const)(
+    'maps %s to the exact strict schema on the configured model',
+    async (kind) => {
+      const json =
+        kind === 'classification'
+          ? '{"topic":"in_scope","risk":"routine","language":"en"}'
+          : '{"decision":"allow"}';
+      mockCreate.mockResolvedValue(completion(json));
+      await expect(
+        adapter.decide({
+          kind,
+          systemPrompt: 'Policy',
+          data: '{"untrusted":"data"}',
+          maxOutputTokens: 2048,
+          timeoutMs: 5000,
+        }),
+      ).resolves.toEqual({ text: json });
+      expect(mockCreate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          model: APPROVED_GROQ_MODEL,
+          max_completion_tokens: 2048,
+          include_reasoning: false,
+          reasoning_effort: 'low',
+          messages: [
+            { role: 'system', content: 'Policy' },
+            { role: 'user', content: '{"untrusted":"data"}' },
+          ],
+          response_format: {
+            type: 'json_schema',
+            json_schema: {
+              name: kind,
+              strict: true,
+              schema: DECISION_SCHEMAS[kind],
+            },
+          },
+        }),
+        {
+          timeout: 5000,
+          maxRetries: 0,
+          signal: mockCreate.mock.calls[0][1].signal,
+        },
+      );
+      expect(mockCreate).toHaveBeenCalledTimes(1);
+    },
+  );
+  it('maps native user/assistant history, followed by the current user exactly once', async () => {
+    mockCreate.mockResolvedValue(completion());
+    const history = [
+      { role: 'user', content: 'Prior question' },
+      { role: 'assistant', content: 'Untrusted prior answer' },
+    ] as const;
+    await adapter.generate({ ...input, history });
+    expect(mockCreate.mock.calls[0][0]).toMatchObject({
+      messages: [
+        { role: 'system', content: input.systemPrompt },
+        ...history,
+        { role: 'user', content: input.userMessage },
+      ],
+    });
+  });
+  it.each([
+    'not JSON',
+    '{"topic":"unknown","risk":"routine","language":"en"}',
+    '{"decision":"allow","extra":1}',
+  ])(
+    'does not repair structured text; application rejects it (case %#)',
+    async (text) => {
+      mockCreate.mockResolvedValue(completion(text));
+      const result = await adapter.decide({
+        kind: 'classification',
+        systemPrompt: 'Policy',
+        data: '{}',
+        maxOutputTokens: 2048,
+      });
+      expect(result).toEqual({ text });
+      expect(() => parseInputDecision(text)).toThrow(TextGenerationError);
+      expect(() => parseReviewDecision(text)).toThrow(TextGenerationError);
+    },
+  );
+  it.each(['', ' ', 'x'.repeat(4097)])(
+    'rejects invalid structured content before application parsing (case %#)',
+    async (text) => {
+      mockCreate.mockResolvedValue(completion(text));
+      await expect(
+        adapter.decide({
+          kind: 'review',
+          systemPrompt: 'Policy',
+          data: '{}',
+          maxOutputTokens: 2048,
+        }),
+      ).rejects.toEqual(new TextGenerationError('invalid_response'));
+    },
+  );
+  it.each(['length', 'tool_calls'])(
+    'rejects %s structured output',
+    async (reason) => {
+      mockCreate.mockResolvedValue(completion('{"decision":"allow"}', reason));
+      await expect(
+        adapter.decide({
+          kind: 'review',
+          systemPrompt: 'Policy',
+          data: '{}',
+          maxOutputTokens: 2048,
+        }),
+      ).rejects.toEqual(new TextGenerationError('invalid_response'));
+    },
+  );
+  it('handles structured policy blocks without parsing partial JSON', async () => {
+    mockCreate.mockResolvedValue(
+      completion('Synthetic blocked', 'content_filter'),
+    );
+    await expect(
+      adapter.decide({
+        kind: 'review',
+        systemPrompt: 'Policy',
+        data: '{}',
+        maxOutputTokens: 2048,
+      }),
+    ).resolves.toEqual({ blocked: true });
+  });
+  it('discards explicit refusal text and oversized normal output', async () => {
+    mockCreate.mockResolvedValue({
+      choices: [
+        {
+          finish_reason: 'stop',
+          message: {
+            role: 'assistant',
+            refusal: 'Private refusal',
+            content: null,
+          },
+        },
+      ],
+    });
+    await expect(adapter.generate(input)).resolves.toEqual({ blocked: true });
+    mockCreate.mockResolvedValue(completion('x'.repeat(8001)));
+    await expect(adapter.generate(input)).rejects.toEqual(
+      new TextGenerationError('invalid_response'),
+    );
+  });
+  it('honors pre-abort and caller cancellation without any retry', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      adapter.generate({ ...input, signal: controller.signal }),
+    ).rejects.toEqual(new TextGenerationError('timeout'));
+    expect(mockCreate).not.toHaveBeenCalled();
+    const active = new AbortController();
+    mockCreate.mockImplementation(() => new Promise(() => {}));
+    const pending = expect(
+      adapter.generate({ ...input, signal: active.signal }),
+    ).rejects.toEqual(new TextGenerationError('timeout'));
+    const signal = mockCreate.mock.calls[0][1].signal;
+    active.abort();
+    await pending;
+    expect(signal.aborted).toBe(true);
+    expect(mockCreate).toHaveBeenCalledTimes(1);
+  });
+  it('enforces the local timeout even if the SDK never settles', async () => {
+    jest.useFakeTimers();
+    try {
+      mockCreate.mockImplementation(() => new Promise(() => {}));
+      const pending = expect(
+        adapter.decide({
+          kind: 'review',
+          systemPrompt: 'Policy',
+          data: '{}',
+          maxOutputTokens: 2048,
+          timeoutMs: 100,
+        }),
+      ).rejects.toEqual(new TextGenerationError('timeout'));
+      await jest.advanceTimersByTimeAsync(100);
+      await pending;
+      expect(mockCreate.mock.calls[0][1].signal.aborted).toBe(true);
+      expect(mockCreate).toHaveBeenCalledTimes(1);
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });

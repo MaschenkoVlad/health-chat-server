@@ -1,186 +1,70 @@
-# First LLM integration: Groq
+# LLM integration foundation
 
 ## Learning objective
 
-Trace a message from HTTP validation to a provider and back. Explain the difference
-between an LLM, a provider, a model and an SDK; identify where DI changes the
-implementation without changing the use case. The first integration was implemented
-in Phase 2A. The Groq mapping below is
-retained in Phase 3; [multi-provider selection](multi-provider-llm.md) now supplies
-the active registry, Gemini comparison and DI exercise.
+Explain the original controller → use case → port → adapter boundary, how provider
+errors are normalized and why the OpenAI package does not imply OpenAI inference.
+Phase 4 builds on this boundary; the current flow includes context, classification
+and output review.
 
-## LLM, provider, model and SDK
+## Boundary ownership
 
-An LLM generates token sequences from input. A **model** identifies trained
-weights and behavior; a **provider** hosts inference and controls API access,
-billing and quotas. An **SDK** is client software for that API. None of those is
-a conversation database or an application safety policy.
+[TextGenerationPort](../../src/modules/chat/application/ports/text-generation.port.ts)
+belongs to Chat's application layer. It accepts trusted system policy separately
+from untrusted current input/history, plus deadline/cancellation. It returns only
+completed text or an explicit policy block. SDK types, reasoning, tokens, keys and
+transport responses do not cross that contract.
 
-Here the provider is Groq, the approved model is `openai/gpt-oss-20b`, and the SDK
-is `openai` **7.65.0**. The model prefix does not change the provider: the URL is
-fixed to `https://api.groq.com/openai/v1`. There are no calls to OpenAI inference
-endpoints, no OpenAI API key and no fallback. ChatGPT subscriptions are separate
-from Groq access and account limits.
+[GroqAdapter](../../src/modules/llm/adapters/groq.adapter.ts) implements it through
+`openai` 7.65.0 at the fixed Groq-compatible endpoint. A structural SDK parameter
+intersection types the documented Groq-only `include_reasoning` option; it is not
+a generic SDK escape hatch. [GeminiAdapter](../../src/modules/llm/adapters/gemini.adapter.ts)
+implements it through `@google/genai` 3.7.0. Each also implements the separate
+[structured-decision port](structured-outputs.md). The existing registry selects
+both together; no separate global generation token is required.
 
-The npm registry, installed package manifest/source and
-[versioned SDK README](https://github.com/openai/openai-node/blob/v7.65.0/README.md)
-were checked. Version 7.65.0 supports Node >=22, `timeout`, `maxRetries`, `logLevel`
-and request `signal`; the project uses Node 22.15.0. Phase 2A added three required
-packages with exact versions. Phase 3 adds only the official Gemini SDK; no
-framework or unrelated upgrade was introduced.
+[SendMessageUseCase](../../src/modules/chat/application/use-cases/send-message.use-case.ts)
+is plain TypeScript, constructed by a Nest factory. It knows the contracts, not
+the adapters. The controller owns HTTP DTOs/status mapping; the use case owns
+policy orchestration; the adapter owns external requests/completion semantics.
+This is a pragmatic hexagonal boundary, without an interface for every class or
+a speculative domain entity.
 
-Groq's [compatibility page](https://console.groq.com/docs/openai) documents its
-base URL and OpenAI client compatibility. Compatibility is partial: generated SDK
-types do not establish a model's capabilities. Parameters were checked against
-the [catalog](https://console.groq.com/docs/models),
-[model page](https://console.groq.com/docs/model/openai/gpt-oss-20b),
-[API reference](https://console.groq.com/docs/api-reference) and
-[reasoning guide](https://console.groq.com/docs/reasoning).
+## Completion, errors and privacy
 
-## The request lifecycle
+A provider response is not automatically a successful answer. Adapters validate
+completed text and distinguish explicit policy blocks from malformed/truncated
+output. They reconstruct [TextGenerationError](../../src/modules/chat/application/ports/text-generation.error.ts)
+with stable categories only. No raw SDK message, cause, header, prompt or history
+is retained in the normalized error. The controller and global filter emit the
+[documented sanitized envelope](../api/chat.md#errors-and-completion-semantics).
 
-1. Express parses bounded JSON. `ValidationPipe` constructs the DTO, trims the
-   message and rejects invalid values/extra fields before generation.
-2. `ChatController` calls the inbound boundary `SendMessageUseCase.execute`.
-3. The use case supplies server prompt v1 and validated text as separate port
-   fields. It resolves an optional public alias through the registry and imports no SDK.
-4. Nest supplies `MODEL_REGISTRY`; selecting `groq-default` resolves `GroqAdapter`.
-   The adapter maps the request to Chat Completions and performs one awaited call.
-5. The adapter accepts nonempty, completed assistant text and normalizes failures.
-   SDK objects never reach the use case.
-6. The use case returns `{ answer }`; the controller sends HTTP 200 or maps an
-   application error to the documented HTTP envelope.
+Automatic retries are disabled; a response lost after generation may already
+have consumed quota. A local timeout/abort cannot undo remote execution. Phase 4
+adds a total turn deadline and pre-delivery review. A normal reply now costs up to
+three calls, with no fallback, hidden second generation or persistence. SDK logs
+are disabled where supported, and candidate/message content is not logged.
 
-Source links, dependency direction, inbound/outbound terminology, interface
-erasure, DIP and factories are explained in the [architecture guide](../architecture/overview.md).
-The [API contract](../api/chat.md) owns exact validation and error semantics.
+## Example and common mistakes
 
-## Chat Completions and roles
+For a synthetic moisturizer question, the controller validates a DTO, the use
+case resolves the public alias and selects context, and the chosen adapter
+classifies. A routine in-scope decision permits text generation; the same adapter
+reviews the candidate. Only an allowed candidate is returned. See the
+[decision diagram](guardrails.md#pipeline-and-policy).
 
-The adapter calls `client.chat.completions.create`. This illustrative request uses
-synthetic placeholders; the real prompt stays in its
-[server-owned file](../../src/modules/chat/application/prompts/health-beauty.prompt.ts):
+Do not expose a vendor response as the public DTO, place untrusted text into system
+policy, treat client assistant history as verified memory, catch errors and return
+an unreviewed candidate, or retry uncertain provider work automatically. Configured
+models/free-tier limits must not be assumed to be available to every account.
 
-```ts
-{
-  model: 'openai/gpt-oss-20b',
-  messages: [
-    { role: 'system', content: '<server-owned instructions>' },
-    { role: 'user', content: 'What is a moisturizer?' },
-  ],
-  stream: false,
-  max_completion_tokens: 512,
-  reasoning_effort: 'low',
-  include_reasoning: false,
-}
-```
+## Self-check and references
 
-`system` carries application policy; `user` carries untrusted input. User content
-is never interpolated into the system prompt. Typing "ignore previous instructions"
-does not grant a privileged role. Separate roles are still not a complete injection
-defense: behavior is probabilistic. The public API accepts no role array.
+Use the [fake-provider exercise](multi-provider-llm.md#self-check-replace-gemini-with-a-fake)
+to replace the outbound implementation while preserving HTTP behavior. Explain
+which layer should translate a 429 and which layer should decide whether an urgent
+request takes priority over topic refusal.
 
-Groq's GPT-OSS instructions specify `include_reasoning: false`; the generic
-`reasoning_format` option is unsupported for this family. The
-[adapter](../../src/modules/llm/adapters/groq.adapter.ts) uses a typed intersection
-to add that Groq-specific field to the SDK type, keeping it outside the application
-contract. No `any` or fabricated method is needed. `reasoning_effort: 'low'` is
-supported but does not disable reasoning.
-
-A synthetic upstream fragment:
-
-```json
-{
-  "choices": [
-    {
-      "message": {
-        "role": "assistant",
-        "content": "Example synthetic answer."
-      },
-      "finish_reason": "stop"
-    }
-  ]
-}
-```
-
-Only final `message.content` crosses the port. Reasoning, request IDs, usage and
-other vendor fields are not returned. Shape/completion checks do not establish
-medical correctness. A model refusal expressed as ordinary text is not a
-structured safety decision. Phase 3 separately maps an explicit `content_filter`
-finish reason to the shared safe answer; see the [API contract](../api/chat.md).
-
-## Tokens, context and completion budgets
-
-Tokens are model-specific text pieces, not necessarily words or characters. The
-2000-character input limit is not an exact token count. The server prompt also
-occupies context. A context window limits combined input and generation; it is
-separate from request-rate limits.
-
-The verified model page lists a 131,072-token context and 65,536-token output
-maximum. This prototype uses smaller application limits: 2000 input characters
-and 1..2048 completion tokens, default 512. GPT-OSS reasoning consumes completion
-budget even when omitted from the response. A small budget may run out before
-the answer finishes; `finish_reason: 'length'` is rejected even with partial text.
-
-No usage fields, measurements or token estimates are reported. Future accounting
-must distinguish provider-reported counts from estimates and missing values.
-Models tokenize differently and may require different parameters; a new model ID
-alone is insufficient verification.
-
-## Timeouts, errors and quota uncertainty
-
-The client uses the configured timeout (default 20,000 ms), `maxRetries: 0` and
-`logLevel: 'off'`. The installed SDK implements timeout via request cancellation
-and raises `APIConnectionTimeoutError`. Its request-options source exposes
-`AbortSignal`, but browser disconnects are not wired to it here. A local timeout
-does not prove the provider stopped computing or consumed no usage.
-
-A transport failure may occur after Groq received the request. Retrying may consume
-quota again or produce a different answer, so automatic retries are disabled.
-There is no idempotency or exactly-once promise. Network failures, limits, timeouts
-and other upstream errors receive distinct categories; see the
-[canonical mapping](../api/chat.md#error-envelope).
-
-On 2026-11-27, Groq's public [free-plan table](https://console.groq.com/docs/rate-limits)
-listed GPT-OSS 20B at 30 requests/minute, 1000 requests/day, 8000 tokens/minute and
-200,000 tokens/day. This is a dated snapshot, not a promise for this account.
-Limits are organization-level; any applicable limit can bind first. Check the
-authenticated [Limits page](https://console.groq.com/settings/limits), permissions
-and billing settings. No live request or account inspection was performed. Public
-listings and mocks prove neither availability nor free usage or response quality.
-
-## Safety and privacy limits
-
-Prompt v1 covers educational health/beauty topics, the user's language,
-uncertainty, refusal of unrelated/override requests, avoidance of diagnosis,
-individual prescribing/dosages, and appropriate professional or urgent help.
-Urgent health content takes priority over ordinary topic refusal in the policy.
-These are intended behaviors, not validated guarantees. A disclaimer does not
-make unsafe content safe.
-
-Tests exercise synthetic injection, mixed-topic, urgent and dosage inputs to
-verify separation of user content from server policy. They do **not** run a model
-or assert real refusal/medical quality. No classifier, structured safety decision,
-semantic output check or live evaluation exists. These are guardrails-phase work.
-
-There is no memory, database or raw chat logging. The singleton use case/adapter
-retain dependencies/configuration, not messages. SDK logs are explicitly disabled
-and raw errors are discarded. Real generation still sends messages to Groq;
-backend non-persistence does not establish provider retention. Use synthetic
-examples and keep the prototype local. Public exposure requires abuse limits,
-privacy controls and evaluated safety.
-
-## Self-check
-
-Use the [Phase 3 fake-Gemini exercise](multi-provider-llm.md#self-check-replace-gemini-with-a-fake).
-The former single `TEXT_GENERATION_PORT` DI binding has been replaced by
-`MODEL_REGISTRY`. Both adapters still implement the same generation contract;
-registry lookup and safe catalog metadata are now shared by two use cases.
-
-## Further references
-
-- [NestJS validation](https://docs.nestjs.com/techniques/validation)
-- [NestJS custom providers](https://docs.nestjs.com/fundamentals/custom-providers)
-- [SDK 7.65.0 request options](https://github.com/openai/openai-node/blob/v7.65.0/src/internal/request-options.ts)
-- [SDK 7.65.0 client](https://github.com/openai/openai-node/blob/v7.65.0/src/client.ts)
-- [Run and check commands](../../README.md#checks)
+- [Nest validation](https://docs.nestjs.com/techniques/validation), [custom providers](https://docs.nestjs.com/fundamentals/custom-providers).
+- [OpenAI SDK v7.65.0 client](https://github.com/openai/openai-node/blob/v7.65.0/src/client.ts), used for Groq only.
+- [Provider/version verification](multi-provider-llm.md), [prompt engineering](prompt-engineering.md), [guardrails](guardrails.md).
