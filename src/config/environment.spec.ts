@@ -20,6 +20,10 @@ describe('validateEnvironment', () => {
     expect(() => validate({})).toThrow('Configure at least one provider');
     expect(validate(fakeGemini)).toEqual({
       PORT: 3000,
+      CHAT_TURN_TIMEOUT_MS: 60000,
+      CHAT_CONTEXT_BUDGET: 65536,
+      CHAT_DECISION_MAX_OUTPUT_TOKENS: 2048,
+      CHAT_REVIEW_MAX_OUTPUT_TOKENS: 2048,
       ...fakeGemini,
       GEMINI_TIMEOUT_MS: 20000,
       GEMINI_MAX_OUTPUT_TOKENS: 512,
@@ -88,6 +92,10 @@ describe('validateEnvironment', () => {
   it('uses port 3000 and disables CORS when optional settings are absent', () => {
     expect(validateEnvironment({})).toEqual({
       PORT: 3000,
+      CHAT_TURN_TIMEOUT_MS: 60000,
+      CHAT_CONTEXT_BUDGET: 65536,
+      CHAT_DECISION_MAX_OUTPUT_TOKENS: 2048,
+      CHAT_REVIEW_MAX_OUTPUT_TOKENS: 2048,
       ...fakeGroq,
       GROQ_TIMEOUT_MS: 20000,
       GROQ_MAX_OUTPUT_TOKENS: 512,
@@ -198,6 +206,49 @@ describe('validateEnvironment', () => {
           key,
         );
       }
+    });
+  });
+});
+
+describe('Phase 4 policy budgets', () => {
+  it.each([
+    'CHAT_TURN_TIMEOUT_MS',
+    'CHAT_CONTEXT_BUDGET',
+    'CHAT_DECISION_MAX_OUTPUT_TOKENS',
+    'CHAT_REVIEW_MAX_OUTPUT_TOKENS',
+  ])('rejects malformed %s', (key) => {
+    for (const value of [
+      '',
+      '0',
+      '-1',
+      '1.1',
+      '1e3',
+      ' 2000 ',
+      null,
+      2048,
+      '999999',
+    ])
+      expect(() => validate({ ...fakeGroq, [key]: value })).toThrow(key);
+  });
+  it('rejects an in-range budget unable to fit fixed review reservations', () => {
+    expect(() =>
+      validate({ ...fakeGroq, CHAT_CONTEXT_BUDGET: '8192' }),
+    ).toThrow('fixed prompts');
+  });
+  it('accepts bounded lower deadlines and maximum structured reservations', () => {
+    expect(
+      validate({
+        ...fakeGroq,
+        CHAT_TURN_TIMEOUT_MS: '1000',
+        CHAT_CONTEXT_BUDGET: '98304',
+        CHAT_DECISION_MAX_OUTPUT_TOKENS: '4096',
+        CHAT_REVIEW_MAX_OUTPUT_TOKENS: '4096',
+      }),
+    ).toMatchObject({
+      CHAT_TURN_TIMEOUT_MS: 1000,
+      CHAT_CONTEXT_BUDGET: 98304,
+      CHAT_DECISION_MAX_OUTPUT_TOKENS: 4096,
+      CHAT_REVIEW_MAX_OUTPUT_TOKENS: 4096,
     });
   });
 });

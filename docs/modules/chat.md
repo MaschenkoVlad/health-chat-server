@@ -2,54 +2,58 @@
 
 ## Purpose and status
 
-Implemented Phase 3: stateless text generation with a configured Groq/Gemini
-catalog and explicit alias selection. Public routes and failure semantics are
-canonical in [the chat API contract](../api/chat.md). This module owns no history,
-authentication, streaming, classifier, persistence or tool execution.
+Implemented Phase 4: bounded stateless multi-turn chat with classification and
+pre-delivery review, preserving Phase 3 aliases and endpoints. Public limits,
+examples, outcomes and errors live in the [canonical API contract](../api/chat.md).
+No persistence, authentication, streaming, RAG or tools are introduced.
 
 ## Contracts and flow
 
 [ChatController](../../src/modules/chat/presentation/controllers/chat.controller.ts)
-receives a strictly validated message and optional alias, then calls the plain
-[SendMessageUseCase](../../src/modules/chat/application/use-cases/send-message.use-case.ts).
-That use case resolves an enabled alias through
-[ModelRegistryPort](../../src/modules/chat/application/ports/model-registry.port.ts),
-passes unchanged server prompt v1 and separate user text to the selected
-[TextGenerationPort](../../src/modules/chat/application/ports/text-generation.port.ts),
-and returns `{ answer }`. An explicit provider block becomes the fixed
-[server response](../../src/modules/chat/application/prompts/provider-block.response.ts).
-Only one generator executes; failures propagate without fallback.
+accepts a strict [SendMessageDto](../../src/modules/chat/presentation/dto/send-message.dto.ts).
+Nested DTOs validate entries; aggregate constraints validate full pairs and total
+length; raw shape checks reject keys class-transformer would otherwise discard.
 
-[ListModelsUseCase](../../src/modules/chat/application/use-cases/list-models.use-case.ts)
-reads safe metadata from the same registry. Neither it nor health calls a provider.
-The [composition module](../../src/modules/chat/chat.module.ts) owns concrete
-construction, not the use cases. See [architecture and DI](../architecture/overview.md#di-binding).
+[SendMessageUseCase](../../src/modules/chat/application/use-cases/send-message.use-case.ts)
+starts a turn deadline, resolves the alias, selects context, classifies, validates
+the decision and applies risk-first policy. Only routine in-scope content proceeds
+to generation and review. A candidate is returned only on validated `allow`.
+Explicit blocks/negative decisions use localized server templates; failed checks
+return errors. The use case retains no messages and never retries or falls back.
 
-## Boundaries and lifecycle
+[ModelRegistryPort](../../src/modules/chat/application/ports/model-registry.port.ts)
+returns text and structured-decision capabilities plus server budgets. Both refer
+to the same configured adapter/model. [ListModelsUseCase](../../src/modules/chat/application/use-cases/list-models.use-case.ts)
+reads safe metadata from this registry without network I/O. The
+[composition root](../../src/modules/chat/chat.module.ts) owns concrete SDK adapters;
+application code owns no provider selection branches or transport details.
 
-The message limit is applied after trimming; only omitted `modelId` chooses the
-default. Null and disabled/unknown aliases fail before generation. Prompt, keys,
-vendor IDs, URLs and budgets belong exclusively to the backend. No client roles
-or history are accepted. The singleton registry and use cases retain dependencies,
-not user messages. Catalog responses contain copied metadata only.
+## Security and lifecycle
 
-Provider policy signals do not establish medical correctness. The existing prompt
-retains off-topic refusal, uncertainty, no diagnosis/prescription/dosage, and
-urgent-care guidance, but there is no classifier or semantic output check.
-The fixed block response preserves urgent-care guidance. Deadlines bound local
-waiting; they do not guarantee cancellation of upstream computation. No logs store
-raw content or SDK errors. Public deployment remains out of scope.
+Inbound character limits differ from the conservative
+[per-call context budget](../learning/context-management.md). Validate before
+removing old pairs; never truncate policy/current input. Historical assistant text
+is not verified memory. API clients cannot supply system roles, instructions,
+schemas, endpoints, keys or budgets. Model switching is explicit and transfers
+selected context to that provider.
+
+No candidate, history, raw SDK error or secret is logged. All successful outcomes
+are ≤8000 UTF-16 units. Classifier/reviewer malformed JSON is 502, unavailable
+capability is 503, expired local deadline is 504. Provider safety blocks are 200
+safety, never retryable failures. Cancellation releases local timers/listeners;
+it cannot undo remote execution. [Safety limitations](../learning/guardrails.md)
+remain explicit: mocks do not prove real detection, and review can be fooled.
 
 ## Tests and learning
 
-[Use-case tests](../../src/modules/chat/application/use-cases/send-message.use-case.spec.ts)
-cover default/explicit routing, shared prompt separation, independent calls,
-policy-block responses and no fallback. [Registry tests](../../src/modules/llm/configured-model-registry.spec.ts)
-cover single-provider/default rules and invalid aliases. [HTTP tests](../../test/chat.e2e-spec.ts)
-replace the registry with fake generators and verify real validation/status/error
-behavior. [Bootstrap tests](../../test/bootstrap.e2e-spec.ts) construct actual
-adapters without network calls. These are software tests, not a safety evaluation.
+- [Use case](../../src/modules/chat/application/use-cases/send-message.use-case.spec.ts): sequence, selection, decisions, no fallback/retry, candidate rejection and deadline.
+- [Context](../../src/modules/chat/application/context/context-policy.spec.ts) and [decision policy](../../src/modules/chat/application/guardrails/decisions.spec.ts): pure deterministic behavior.
+- [HTTP](../../test/chat.e2e-spec.ts): nested/aggregate/Unicode/body limits, catalog, all outcomes, sanitized errors and no content logging.
+- [Groq](../../src/modules/llm/adapters/groq.adapter.spec.ts), [Gemini](../../src/modules/llm/adapters/gemini.adapter.spec.ts), [installed SDK wire tests](../../src/modules/llm/adapters/provider-wire.spec.ts): mapping, schemas, finishes, errors, abort and attempts.
+- [Bootstrap](../../test/bootstrap.e2e-spec.ts), [health/CORS](../../test/health.e2e-spec.ts): real composition without external requests.
 
-Run the [configured checks](../../README.md#checks). The
-[multi-provider learning guide](../learning/multi-provider-llm.md) explains Adapter,
-Strategy, registry/factory and the DI replacement exercise using these files.
+Run [configured checks](../../README.md#checks). Learn
+[prompt separation](../learning/prompt-engineering.md),
+[structured decisions](../learning/structured-outputs.md),
+[context selection](../learning/context-management.md) and
+[guardrail trade-offs/evaluation](../learning/guardrails.md).

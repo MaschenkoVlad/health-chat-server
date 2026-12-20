@@ -40,8 +40,11 @@ quota. The new SDK is pinned; no dynamic plugins, tools or automatic fallback ex
 
 ## Follow-up
 
-Account-specific model access and live behavior remain unverified. Context and
-evaluated guardrails belong to the next separately scoped phase.
+Account-specific model access and live behavior remain unverified. The original
+context/guardrail follow-up is implemented by
+[ADR-003](003-stateless-guardrail-pipeline.md) in Phase 4, extending each registry
+entry with a structured-decision capability and server budgets. The catalog and
+selection rules in this ADR remain in effect.
 
 ## References
 

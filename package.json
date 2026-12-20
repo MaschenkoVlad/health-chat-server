@@ -1,7 +1,7 @@
 {
   "name": "health-chat-server",
   "version": "0.0.1",
-  "description": "Educational Health & Beauty AI Assistant backend — Phase 3 Groq and Gemini chat",
+  "description": "Educational Health & Beauty AI Assistant backend — Phase 4 stateless guarded chat",
   "author": "",
   "private": true,
   "license": "UNLICENSED",
@@ -80,6 +80,9 @@
       "**/*.(t|j)s"
     ],
     "coverageDirectory": "../coverage",
-    "testEnvironment": "node"
+    "testEnvironment": "node",
+    "setupFiles": [
+      "<rootDir>/../test/disable-external-fetch.ts"
+    ]
   }
 }

@@ -2,7 +2,7 @@
 
 ## Status and request
 
-Implemented in Phase 1 and preserved through Phase 3 by
+Implemented in Phase 1 and preserved through Phase 4 by
 [HealthController](../../src/modules/health/health.controller.ts).
 
 ```http
@@ -61,7 +61,7 @@ connection failure rather than a health status. The controller has no
 dependency-related 503 path and does not claim that Groq, Gemini or future database
 operations are available.
 
-Phase 3 requires at least one fully configured provider for startup and binds to
+Phase 4 requires at least one fully configured provider for startup and binds to
 `127.0.0.1`. There is no health-only mode.
 Client construction and this endpoint make no provider calls; invalid account
 credentials or exhausted quota do not change a running health response.

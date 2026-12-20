@@ -1,4 +1,4 @@
-import type { INestApplication } from '@nestjs/common';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import type { Server } from 'node:http';
 import request from 'supertest';
@@ -50,18 +50,21 @@ describe.each([
           },
         })
         .compile();
-      const app = module.createNestApplication<INestApplication<Server>>();
+      const app =
+        module.createNestApplication<NestExpressApplication<Server>>();
       try {
         configureApp(app);
         await app.init();
         const registry = app.get<ModelRegistryPort>(MODEL_REGISTRY);
-        expect(registry.resolve()).toBeInstanceOf(
+        expect(registry.resolve().generator).toBeInstanceOf(
           groq ? GroqAdapter : GeminiAdapter,
         );
         if (groq)
-          expect(registry.resolve('groq-default')).toBeInstanceOf(GroqAdapter);
+          expect(registry.resolve('groq-default').generator).toBeInstanceOf(
+            GroqAdapter,
+          );
         if (gemini)
-          expect(registry.resolve('gemini-default')).toBeInstanceOf(
+          expect(registry.resolve('gemini-default').generator).toBeInstanceOf(
             GeminiAdapter,
           );
         await request(app.getHttpServer())

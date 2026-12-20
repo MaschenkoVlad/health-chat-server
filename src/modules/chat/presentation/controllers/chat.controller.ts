@@ -19,6 +19,8 @@ import {
   type TextGenerationErrorCode,
 } from '../../application/ports/text-generation.error';
 import { SendMessageDto } from '../dto/send-message.dto';
+import { ContextBudgetError } from '../../application/context/dialogue';
+import type { ChatReply } from '../../application/guardrails/decisions';
 
 const failures: Record<
   TextGenerationErrorCode,
@@ -69,11 +71,26 @@ export class ChatController {
 
   @Post('message')
   @HttpCode(HttpStatus.OK)
-  async message(@Body() body: SendMessageDto): Promise<{ answer: string }> {
+  async message(@Body() body: SendMessageDto): Promise<ChatReply> {
     try {
-      return await this.sendMessage.execute(body.message, body.modelId);
+      return await this.sendMessage.execute(
+        body.message,
+        body.modelId,
+        body.history,
+      );
     } catch (error: unknown) {
       if (error instanceof InvalidModelError) throw new BadRequestException();
+      if (error instanceof ContextBudgetError) {
+        throw new HttpException(
+          {
+            statusCode: 400,
+            code: 'CONTEXT_BUDGET_EXCEEDED',
+            message:
+              'The current message cannot fit the configured context budget.',
+          },
+          400,
+        );
+      }
       if (error instanceof TextGenerationError) {
         const failure = failures[error.code];
         throw new HttpException(failure, failure.statusCode);

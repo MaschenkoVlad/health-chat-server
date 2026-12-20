@@ -1,6 +1,6 @@
 import { MODEL_REGISTRY } from '../src/modules/chat/application/ports/model-registry.port';
 import { ConfiguredModelRegistry } from '../src/modules/llm/configured-model-registry';
-import type { INestApplication } from '@nestjs/common';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import type { Server } from 'node:http';
@@ -15,7 +15,7 @@ describe.each([
   { name: 'CORS disabled', origin: undefined },
   { name: 'one allowed frontend origin', origin: 'http://localhost:5173' },
 ])('Health HTTP API ($name)', ({ origin }) => {
-  let app: INestApplication<Server>;
+  let app: NestExpressApplication<Server>;
   let server: Server;
   const generate = jest.fn<
     ReturnType<TextGenerationPort['generate']>,
@@ -31,19 +31,25 @@ describe.each([
       imports: [AppModule],
     })
       .overrideProvider(ConfigService)
-      .useValue({ get: (key: keyof AppEnvironment) => environment[key] })
+      .useValue({
+        get: (key: keyof AppEnvironment) => environment[key],
+        getOrThrow: (key: keyof AppEnvironment) => environment[key],
+      })
       .overrideProvider(MODEL_REGISTRY)
       .useValue(
         new ConfiguredModelRegistry([
           {
             metadata: { id: 'groq-default', provider: 'groq', label: 'Groq' },
             generator: { generate },
+            decisions: { decide: jest.fn() },
+            timeoutMs: 20000,
+            maxOutputTokens: 512,
           },
         ]),
       )
       .compile();
 
-    app = moduleFixture.createNestApplication<INestApplication<Server>>();
+    app = moduleFixture.createNestApplication<NestExpressApplication<Server>>();
     configureApp(app);
     await app.init();
     server = app.getHttpServer();

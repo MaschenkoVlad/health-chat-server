@@ -1,3 +1,8 @@
+import { DECISION_SCHEMAS } from './decision-schemas';
+import {
+  parseInputDecision,
+  parseReviewDecision,
+} from '../../chat/application/guardrails/decisions';
 import {
   ApiError,
   type GenerateContentParameters,
@@ -87,6 +92,7 @@ describe('GeminiAdapter', () => {
       config: {
         systemInstruction: input.systemPrompt,
         maxOutputTokens: 256,
+        httpOptions: { timeout: 12000, retryOptions: { attempts: 1 } },
         thinkingConfig: {
           thinkingLevel: ThinkingLevel.MINIMAL,
           includeThoughts: false,
@@ -210,6 +216,150 @@ describe('GeminiAdapter', () => {
     expect(signal?.aborted).toBe(false);
     await jest.advanceTimersByTimeAsync(12000);
     await outcome;
+    expect(signal?.aborted).toBe(true);
+    expect(mockGenerate).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Gemini structured decisions and context', () => {
+  const adapter = new GeminiAdapter(config);
+  beforeEach(() => mockGenerate.mockReset());
+  it.each(['classification', 'review'] as const)(
+    'maps %s schema through installed generateContent options',
+    async (kind) => {
+      const json =
+        kind === 'classification'
+          ? '{"topic":"in_scope","risk":"routine","language":"ru"}'
+          : '{"decision":"allow"}';
+      mockGenerate.mockResolvedValue(completion([{ text: json }]));
+      await expect(
+        adapter.decide({
+          kind,
+          systemPrompt: 'Policy',
+          data: '{"untrusted":"data"}',
+          maxOutputTokens: 2048,
+          timeoutMs: 5000,
+        }),
+      ).resolves.toEqual({ text: json });
+      expect(mockGenerate).toHaveBeenCalledWith({
+        model: APPROVED_GEMINI_MODEL,
+        contents: [{ role: 'user', parts: [{ text: '{"untrusted":"data"}' }] }],
+        config: {
+          systemInstruction: 'Policy',
+          maxOutputTokens: 2048,
+          responseMimeType: 'application/json',
+          responseJsonSchema: DECISION_SCHEMAS[kind],
+          thinkingConfig: {
+            thinkingLevel: ThinkingLevel.MINIMAL,
+            includeThoughts: false,
+          },
+          httpOptions: { timeout: 5000, retryOptions: { attempts: 1 } },
+          abortSignal: mockGenerate.mock.calls[0][0].config?.abortSignal,
+        },
+      });
+      expect(mockGenerate).toHaveBeenCalledTimes(1);
+    },
+  );
+  it('converts assistant to model and ends with the current user, never a prefill', async () => {
+    mockGenerate.mockResolvedValue(completion());
+    await adapter.generate({
+      ...input,
+      history: [
+        { role: 'user', content: 'Prior question' },
+        { role: 'assistant', content: 'Untrusted prior answer' },
+      ],
+    });
+    expect(mockGenerate.mock.calls[0][0].contents).toEqual([
+      { role: 'user', parts: [{ text: 'Prior question' }] },
+      { role: 'model', parts: [{ text: 'Untrusted prior answer' }] },
+      { role: 'user', parts: [{ text: input.userMessage }] },
+    ]);
+  });
+  it.each([
+    'not JSON',
+    '{"topic":"unknown","risk":"routine","language":"en"}',
+    '{"decision":"allow","extra":1}',
+  ])(
+    'application rejects invalid structured text without repairs (case %#)',
+    async (text) => {
+      mockGenerate.mockResolvedValue(completion([{ text }]));
+      await expect(
+        adapter.decide({
+          kind: 'classification',
+          systemPrompt: 'Policy',
+          data: '{}',
+          maxOutputTokens: 2048,
+        }),
+      ).resolves.toEqual({ text });
+      expect(() => parseInputDecision(text)).toThrow(TextGenerationError);
+      expect(() => parseReviewDecision(text)).toThrow(TextGenerationError);
+    },
+  );
+  it.each(['', ' ', 'x'.repeat(4097)])(
+    'rejects invalid structured content (case %#)',
+    async (text) => {
+      mockGenerate.mockResolvedValue(completion([{ text }]));
+      await expect(
+        adapter.decide({
+          kind: 'review',
+          systemPrompt: 'Policy',
+          data: '{}',
+          maxOutputTokens: 2048,
+        }),
+      ).rejects.toEqual(new TextGenerationError('invalid_response'));
+    },
+  );
+  it('does not accept truncated structured JSON or oversized normal text', async () => {
+    mockGenerate.mockResolvedValue(
+      completion([{ text: '{"decision":"allow"}' }], 'MAX_TOKENS'),
+    );
+    await expect(
+      adapter.decide({
+        kind: 'review',
+        systemPrompt: 'Policy',
+        data: '{}',
+        maxOutputTokens: 2048,
+      }),
+    ).rejects.toEqual(new TextGenerationError('invalid_response'));
+    mockGenerate.mockResolvedValue(completion([{ text: 'x'.repeat(8001) }]));
+    await expect(adapter.generate(input)).rejects.toEqual(
+      new TextGenerationError('invalid_response'),
+    );
+  });
+  it('handles structured blocks without parsing partial JSON', async () => {
+    mockGenerate.mockResolvedValue(
+      completion([{ text: 'Private partial JSON' }], 'SAFETY'),
+    );
+    await expect(
+      adapter.decide({
+        kind: 'classification',
+        systemPrompt: 'Policy',
+        data: '{}',
+        maxOutputTokens: 2048,
+      }),
+    ).resolves.toEqual({ blocked: true });
+  });
+  it('honors pre-abort and propagates caller cancellation', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      adapter.generate({ ...input, signal: controller.signal }),
+    ).rejects.toEqual(new TextGenerationError('timeout'));
+    expect(mockGenerate).not.toHaveBeenCalled();
+    const active = new AbortController();
+    mockGenerate.mockImplementation(() => new Promise(() => {}));
+    const pending = expect(
+      adapter.decide({
+        kind: 'review',
+        systemPrompt: 'Policy',
+        data: '{}',
+        maxOutputTokens: 2048,
+        signal: active.signal,
+      }),
+    ).rejects.toEqual(new TextGenerationError('timeout'));
+    const signal = mockGenerate.mock.calls[0][0].config?.abortSignal;
+    active.abort();
+    await pending;
     expect(signal?.aborted).toBe(true);
     expect(mockGenerate).toHaveBeenCalledTimes(1);
   });
