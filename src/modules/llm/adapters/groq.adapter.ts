@@ -1,11 +1,16 @@
-import OpenAI from 'openai';
+import OpenAI, { APIUserAbortError } from 'openai';
 import type {
   ChatCompletionCreateParamsNonStreaming,
+  ChatCompletionCreateParamsStreaming,
   ChatCompletionMessageParam,
 } from 'openai/resources/chat/completions';
 import type { GroqConfiguration } from '../../../config/environment';
-import { TextGenerationError } from '../../chat/application/ports/text-generation.error';
+import {
+  TextGenerationError,
+  TurnCancelledError,
+} from '../../chat/application/ports/text-generation.error';
 import type {
+  TextGenerationChunk,
   TextGenerationPort,
   TextGenerationRequest,
   TextGenerationResult,
@@ -16,7 +21,7 @@ import type {
   StructuredDecisionRequest,
 } from '../../chat/application/ports/structured-decision.port';
 import { DECISION_SCHEMAS } from './decision-schemas';
-import { withProviderDeadline } from './provider-deadline';
+import { withProviderDeadline, withProviderStream } from './provider-deadline';
 import { CHAT_LIMITS } from '../../chat/application/context/dialogue';
 
 /** Groq-only outbound adapter. SDK objects and failures stay inside this boundary.
@@ -57,6 +62,80 @@ export class GroqAdapter implements TextGenerationPort, StructuredDecisionPort {
       this.config.GROQ_MAX_OUTPUT_TOKENS,
       request,
     );
+  }
+
+  /** Maps real Chat Completion deltas; stop metadata plus nonblank text is required.
+   * SDK request signal and iterator return abort local transport (OpenAI 7.65.0).
+   * Only content crosses the port; reasoning/refusal payloads never do.
+   */
+  async *stream(
+    request: TextGenerationRequest,
+  ): AsyncGenerator<TextGenerationChunk> {
+    const parameters: ChatCompletionCreateParamsStreaming & {
+      include_reasoning: false;
+    } = {
+      model: this.config.GROQ_MODEL,
+      messages: [
+        { role: 'system', content: request.systemPrompt },
+        ...(request.history ?? []),
+        { role: 'user', content: request.userMessage },
+      ],
+      stream: true,
+      max_completion_tokens: this.config.GROQ_MAX_OUTPUT_TOKENS,
+      reasoning_effort: 'low',
+      include_reasoning: false,
+    };
+    let finished = false;
+    let hasText = false;
+    try {
+      for await (const chunk of withProviderStream(
+        this.config.GROQ_TIMEOUT_MS,
+        request,
+        (timeout, signal) =>
+          this.client.chat.completions.create(parameters, {
+            timeout,
+            signal,
+            maxRetries: 0,
+          }),
+      )) {
+        if (!Array.isArray(chunk?.choices))
+          throw new TextGenerationError('invalid_response');
+        if (chunk.choices.length === 0) continue; // usage-only metadata
+        if (chunk.choices.length !== 1 || finished)
+          throw new TextGenerationError('invalid_response');
+        const choice = chunk.choices[0];
+        if (choice.index !== 0)
+          throw new TextGenerationError('invalid_response');
+        const delta = choice.delta;
+        if (choice.finish_reason === 'content_filter' || delta?.refusal) {
+          yield { type: 'blocked' };
+          return;
+        }
+        if (
+          !delta ||
+          delta.tool_calls?.length ||
+          delta.function_call ||
+          (delta.role && delta.role !== 'assistant') ||
+          (choice.finish_reason && choice.finish_reason !== 'stop')
+        )
+          throw new TextGenerationError('invalid_response');
+        const text = delta.content;
+        if (text != null && typeof text !== 'string')
+          throw new TextGenerationError('invalid_response');
+        if (text) {
+          if (text.length > CHAT_LIMITS.answer)
+            throw new TextGenerationError('invalid_response');
+          hasText ||= !!text.trim();
+          yield { type: 'delta', text };
+        }
+        finished = choice.finish_reason === 'stop';
+      }
+      if (!finished || !hasText)
+        throw new TextGenerationError('invalid_response');
+      yield { type: 'complete' };
+    } catch (error: unknown) {
+      this.fail(error);
+    }
   }
 
   /** GPT-OSS 20B supports strict json_schema. No JSON-mode fallback or repair. */
@@ -145,27 +224,35 @@ export class GroqAdapter implements TextGenerationPort, StructuredDecisionPort {
       }
       return { text: text.trim() };
     } catch (error: unknown) {
-      if (error instanceof TextGenerationError) throw error;
-      if (error instanceof SyntaxError)
-        throw new TextGenerationError('invalid_response');
-      if (error instanceof OpenAI.APIConnectionTimeoutError) {
-        throw new TextGenerationError('timeout');
-      }
-      if (error instanceof OpenAI.APIConnectionError) {
-        throw new TextGenerationError('unavailable');
-      }
-      if (error instanceof OpenAI.APIError) {
-        if (error.status === 429) throw new TextGenerationError('rate_limit');
-        if (error.status === 408 || error.status === 504)
-          throw new TextGenerationError('timeout');
-        if (
-          error.status === 500 ||
-          error.status === 502 ||
-          error.status === 503
-        )
-          throw new TextGenerationError('unavailable');
-      }
-      throw new TextGenerationError('upstream_failure');
+      this.fail(error);
     }
+  }
+  private fail(error: unknown): never {
+    if (
+      error instanceof TextGenerationError ||
+      error instanceof TurnCancelledError
+    )
+      throw error;
+    if (
+      error instanceof APIUserAbortError ||
+      (error instanceof Error && error.name === 'AbortError')
+    )
+      throw new TurnCancelledError();
+    if (error instanceof SyntaxError)
+      throw new TextGenerationError('invalid_response');
+    if (error instanceof OpenAI.APIConnectionTimeoutError) {
+      throw new TextGenerationError('timeout');
+    }
+    if (error instanceof OpenAI.APIConnectionError) {
+      throw new TextGenerationError('unavailable');
+    }
+    if (error instanceof OpenAI.APIError) {
+      if (error.status === 429) throw new TextGenerationError('rate_limit');
+      if (error.status === 408 || error.status === 504)
+        throw new TextGenerationError('timeout');
+      if (error.status === 500 || error.status === 502 || error.status === 503)
+        throw new TextGenerationError('unavailable');
+    }
+    throw new TextGenerationError('upstream_failure');
   }
 }

@@ -1,3 +1,4 @@
+import { CallScope } from './call-scope';
 import { TextGenerationError } from './ports/text-generation.error';
 import type { CallOptions } from './ports/text-generation.port';
 
@@ -11,6 +12,7 @@ export class TurnDeadline {
   constructor(
     timeoutMs: number,
     private readonly now: () => number = () => performance.now(),
+    private readonly signal?: AbortSignal,
   ) {
     this.expiresAt = this.now() + timeoutMs;
   }
@@ -24,25 +26,16 @@ export class TurnDeadline {
       Math.min(perCallMs, this.expiresAt - this.now()),
     );
     if (timeoutMs <= 0) throw new TextGenerationError('timeout');
-    const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const deadline = new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(() => {
-        reject(new TextGenerationError('timeout'));
-        controller.abort();
-      }, timeoutMs);
-    });
+    const scope = new CallScope(timeoutMs, this.signal);
     try {
-      const result = await Promise.race([
-        operation({ timeoutMs, signal: controller.signal }),
-        deadline,
-      ]);
+      const result = await scope.wait(() =>
+        operation({ timeoutMs, signal: scope.signal }),
+      );
       if (this.now() >= this.expiresAt)
         throw new TextGenerationError('timeout');
       return result;
     } finally {
-      clearTimeout(timer);
-      controller.abort();
+      scope.dispose();
     }
   }
 }

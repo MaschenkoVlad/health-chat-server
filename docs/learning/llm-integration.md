@@ -12,7 +12,8 @@ and output review.
 [TextGenerationPort](../../src/modules/chat/application/ports/text-generation.port.ts)
 belongs to Chat's application layer. It accepts trusted system policy separately
 from untrusted current input/history, plus deadline/cancellation. It returns only
-completed text or an explicit policy block. SDK types, reasoning, tokens, keys and
+completed text or an explicit policy block from `generate`; Phase 5 adds private
+text/completion/block chunks from `stream`, buffered before review. SDK types, reasoning, tokens, keys and
 transport responses do not cross that contract.
 
 [GroqAdapter](../../src/modules/llm/adapters/groq.adapter.ts) implements it through

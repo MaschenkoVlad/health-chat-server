@@ -9,14 +9,14 @@ const groqGenerate = jest.fn();
 const geminiGenerate = jest.fn();
 const groq: ConfiguredModel = {
   metadata: { id: 'groq-default', provider: 'groq', label: 'Groq' },
-  generator: { generate: groqGenerate },
+  generator: { stream: jest.fn(), generate: groqGenerate },
   decisions: { decide: jest.fn() },
   timeoutMs: 20000,
   maxOutputTokens: 512,
 };
 const gemini: ConfiguredModel = {
   metadata: { id: 'gemini-default', provider: 'gemini', label: 'Gemini' },
-  generator: { generate: geminiGenerate },
+  generator: { stream: jest.fn(), generate: geminiGenerate },
   decisions: { decide: jest.fn() },
   timeoutMs: 20000,
   maxOutputTokens: 512,

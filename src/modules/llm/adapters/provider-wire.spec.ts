@@ -96,6 +96,85 @@ describe.each(['groq', 'gemini'] as const)(
         });
       }
     });
+    it('consumes actual SDK streaming parsers with in-memory SSE and one request', async () => {
+      const items =
+        provider === 'groq'
+          ? [
+              {
+                choices: [
+                  {
+                    index: 0,
+                    delta: { role: 'assistant', content: 'Synthetic ' },
+                    finish_reason: null,
+                  },
+                ],
+              },
+              {
+                choices: [
+                  {
+                    index: 0,
+                    delta: { content: 'answer.' },
+                    finish_reason: 'stop',
+                  },
+                ],
+              },
+            ]
+          : [
+              {
+                candidates: [
+                  {
+                    index: 0,
+                    content: { role: 'model', parts: [{ text: 'Synthetic ' }] },
+                  },
+                ],
+              },
+              {
+                candidates: [
+                  {
+                    index: 0,
+                    content: { role: 'model', parts: [{ text: 'answer.' }] },
+                    finishReason: 'STOP',
+                  },
+                ],
+              },
+            ];
+      const wire =
+        items.map((item) => `data: ${JSON.stringify(item)}\n\n`).join('') +
+        (provider === 'groq' ? 'data: [DONE]\n\n' : '');
+      fetchMock.mockResolvedValue(
+        new Response(wire, {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream' },
+        }),
+      );
+      const chunks = [];
+      for await (const chunk of makeAdapter().stream({
+        systemPrompt: 'Synthetic policy',
+        userMessage: 'Synthetic question',
+      }))
+        chunks.push(chunk);
+      expect(chunks).toEqual([
+        { type: 'delta', text: 'Synthetic ' },
+        { type: 'delta', text: 'answer.' },
+        { type: 'complete' },
+      ]);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [input, init] = fetchMock.mock.calls[0];
+      const request = new Request(input, init);
+      const body: unknown = JSON.parse(await request.text());
+      if (provider === 'groq') {
+        expect(request.url).toBe(
+          'https://api.groq.com/openai/v1/chat/completions',
+        );
+        expect(body).toMatchObject({ stream: true, include_reasoning: false });
+      } else {
+        expect(request.url).toContain(':streamGenerateContent?alt=sse');
+        expect(body).toMatchObject({
+          systemInstruction: { parts: [{ text: 'Synthetic policy' }] },
+          generationConfig: { maxOutputTokens: 512 },
+        });
+      }
+    });
     it('actually makes one HTTP attempt on 429, including installed SDK retry handling', async () => {
       fetchMock.mockImplementation(() =>
         Promise.resolve(

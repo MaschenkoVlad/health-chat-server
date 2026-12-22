@@ -84,7 +84,8 @@ Adapters pass the effective timeout/signal to the SDK. Groq disables retries;
 Gemini configures one total attempt. Wire tests verify that an HTTP 429 results
 in one attempt with the installed SDKs. No token-count/discovery requests occur.
 Default turn deadline: 60 seconds; per-call default: 20 seconds; frontend: 70 seconds.
-HTTP disconnect propagation is deferred. Abort cannot undo remote work or billing.
+Response disconnect now cancels all three stages in JSON and SSE. Abort cannot
+undo remote work or billing.
 
 ### Timeout, deadline and abort
 
@@ -123,12 +124,11 @@ adapter is called without the use case. SDK request options also set a transport
 timeout. In the ordinary path, the two wrappers really do create separate local
 timers for the same active call; the repeated mechanism is not just visual.
 
-The timer/controller/race/cleanup mechanics could be extracted into one shared
-framework-independent helper, while keeping turn-budget calculation and adapter
-timeout/abort handling in their respective layers. That is a possible simplification,
-not a completed refactor. Extracting a helper alone would share code; eliminating
-the nested timers would additionally require choosing which boundary owns timeout
-enforcement and preserving protection for standalone adapters and fake ports.
+Phase 5 shares timer/controller/race/cleanup in the framework-independent
+[CallScope](../../src/modules/chat/application/call-scope.ts). Turn-budget calculation
+and standalone adapter enforcement remain distinct, with separate bounded timers.
+[withProviderStream](../../src/modules/llm/adapters/provider-deadline.ts) covers
+opening and all iteration with one timer, never renewing the deadline per chunk.
 
 Accepted routine path: three calls; early refusal/clarification/urgency: one;
 generation block: two; review rejection/failure: three. Each sequential call adds
@@ -136,10 +136,12 @@ latency and input/output quota consumption. A tiny classifier JSON object can
 still consume reasoning tokens. Default structured allowances are 2048 tokens,
 not a promise that every real request completes; truncation is a sanitized error.
 
-All candidate text is buffered now, so review can prevent initial delivery.
-Streaming later changes that property: a check after a text delta cannot retract
-it. Phase 5 must explicitly choose buffering, risk-specific streaming or a revised
-contract. No streaming behavior is implemented in this phase.
+Phase 5 consumes actual provider streams but buffers all candidate text until
+review. Original approved chunks are then delivered; a rejected candidate is
+replaced entirely by a server template. No start/delta precedes the decision.
+Thus first visible text waits for the complete pipeline. See the
+[streaming trade-off and cancellation guide](llm-streaming.md) and
+[wire contract](../api/chat-streaming.md). Review remains probabilistic.
 
 ## Tests versus behavioral evaluation
 

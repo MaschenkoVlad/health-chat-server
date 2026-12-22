@@ -1,16 +1,17 @@
-# Chat HTTP contract — Phase 4
+# Chat HTTP contract — Phase 5 (JSON and shared request)
 
 This is the canonical handoff to the separate Vue frontend. Implemented locally;
 real-model behavior and account access remain unverified. Requests use JSON over
-HTTP, without streaming. [Health](health.md) and the Phase 3 catalog are unchanged.
+HTTP; JSON remains the default. Explicit SSE Accept uses the
+[reviewed streaming contract](chat-streaming.md). [Health](health.md) and the Phase 3 catalog are unchanged.
 
 ## Routes and compatibility
 
-| Route                    | Success                    | Purpose                                           |
-| ------------------------ | -------------------------- | ------------------------------------------------- |
-| `GET /api/health`        | 200, `{ "status": "ok" }`  | Process liveness; no provider call                |
-| `GET /api/chat/models`   | 200, catalog below         | Configured eligible models; no quota/health probe |
-| `POST /api/chat/message` | 200, `{ answer, outcome }` | One bounded stateless turn                        |
+| Route                    | Success                    | Purpose                                                             |
+| ------------------------ | -------------------------- | ------------------------------------------------------------------- |
+| `GET /api/health`        | 200, `{ "status": "ok" }`  | Process liveness; no provider call                                  |
+| `GET /api/chat/models`   | 200, catalog below         | Configured eligible models; no quota/health probe                   |
+| `POST /api/chat/message` | 200, `{ answer, outcome }` | One bounded stateless turn (or [negotiated SSE](chat-streaming.md)) |
 
 With both providers configured:
 
@@ -151,6 +152,7 @@ No user data, raw SDK messages, causes, headers or credentials are included.
 | ---- | --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 400  | `INVALID_REQUEST`           | `Body must contain a nonblank message of at most 2000 UTF-16 code units, optionally an enabled modelId and at most four complete user/assistant history pairs. No other fields are allowed.` |
 | 400  | `CONTEXT_BUDGET_EXCEEDED`   | `The current message cannot fit the configured context budget.`                                                                                                                              |
+| 406  | `NOT_ACCEPTABLE`            | Accept does not allow a supported representation; see [negotiation](chat-streaming.md#route-and-negotiation).                                                                                |
 | 413  | `PAYLOAD_TOO_LARGE`         | `The request body is too large.`                                                                                                                                                             |
 | 429  | `PROVIDER_RATE_LIMITED`     | `The provider rate or quota limit was reached.`                                                                                                                                              |
 | 502  | `PROVIDER_INVALID_RESPONSE` | `The provider returned an invalid or incomplete answer.`                                                                                                                                     |
@@ -192,7 +194,7 @@ failed/negative review and is never logged or returned.
 The default end-to-end application deadline is **60000 ms**; each stage receives
 at most the remaining time and its provider timeout (default **20000 ms**).
 No subsequent call starts after expiration. Timers/listeners are released and
-abort signals reach both SDKs. Browser disconnection is not yet propagated;
+abort signals reach both SDKs. Response disconnection cancels either mode;
 local cancellation cannot guarantee stopped provider computation/billing.
 
 Use a **70000 ms frontend timeout**, including connection/HTTP overhead. Handle all
@@ -204,12 +206,13 @@ fallback for omission only, not for an invalid explicit alias.
 
 No automatic resend/regeneration, even after 429/504: a lost response may already
 have consumed quota. The accepted path makes at most three HTTP attempts including
-SDK retry configuration (`maxRetries: 0`, Gemini `attempts: 1`); early decisions
+SDK retry configuration (`maxRetries: 0`, Gemini `attempts: 1`,
+`automaticContinuation: false`); early decisions
 use at most one. Review rejection still costs three; a generation block costs two.
 There are no token-counting/model-discovery calls. Default output allowances are
 512 generation + 2048 classification + 2048 review tokens, with reasoning/thinking
 potentially included; input costs are additional. These are caps, not reported
-usage or guaranteed answer lengths. Actual usage is not exposed/logged in Phase 4.
+usage or guaranteed answer lengths. Actual usage is not exposed/logged.
 
 The app remains bound to loopback. No rate limiter was added for this local phase;
 per-turn bounds do not cap concurrent callers or protect a public deployment.
@@ -219,5 +222,5 @@ settings are changed. Frontend source has not been modified or integration-teste
 
 The [HTTP tests](../../test/chat.e2e-spec.ts) exercise this contract with fake
 providers, including UTF-16/Unicode limits, every outcome and representative
-errors. Streaming belongs to a separate phase and must revisit review timing:
-validation after delivery cannot retract already streamed text.
+errors. [Phase 5 streaming](chat-streaming.md) buffers actual provider chunks until
+review; it never delivers a candidate before approval.

@@ -1,3 +1,4 @@
+import { TurnCancelledError } from '../../chat/application/ports/text-generation.error';
 import { DECISION_SCHEMAS } from './decision-schemas';
 import {
   parseInputDecision,
@@ -90,6 +91,7 @@ describe('GeminiAdapter', () => {
       model: APPROVED_GEMINI_MODEL,
       contents: [{ role: 'user', parts: [{ text: input.userMessage }] }],
       config: {
+        automaticContinuation: false,
         systemInstruction: input.systemPrompt,
         maxOutputTokens: 256,
         httpOptions: { timeout: 12000, retryOptions: { attempts: 1 } },
@@ -189,7 +191,6 @@ describe('GeminiAdapter', () => {
   });
 
   it.each([
-    [new DOMException('Synthetic private abort', 'AbortError'), 'timeout'],
     [new DOMException('Synthetic private timeout', 'TimeoutError'), 'timeout'],
     [new TypeError('Synthetic private network failure'), 'unavailable'],
     [new SyntaxError('Synthetic private malformed JSON'), 'invalid_response'],
@@ -245,6 +246,7 @@ describe('Gemini structured decisions and context', () => {
         model: APPROVED_GEMINI_MODEL,
         contents: [{ role: 'user', parts: [{ text: '{"untrusted":"data"}' }] }],
         config: {
+          automaticContinuation: false,
           systemInstruction: 'Policy',
           maxOutputTokens: 2048,
           responseMimeType: 'application/json',
@@ -344,7 +346,7 @@ describe('Gemini structured decisions and context', () => {
     controller.abort();
     await expect(
       adapter.generate({ ...input, signal: controller.signal }),
-    ).rejects.toEqual(new TextGenerationError('timeout'));
+    ).rejects.toEqual(new TurnCancelledError());
     expect(mockGenerate).not.toHaveBeenCalled();
     const active = new AbortController();
     mockGenerate.mockImplementation(() => new Promise(() => {}));
@@ -356,7 +358,7 @@ describe('Gemini structured decisions and context', () => {
         maxOutputTokens: 2048,
         signal: active.signal,
       }),
-    ).rejects.toEqual(new TextGenerationError('timeout'));
+    ).rejects.toEqual(new TurnCancelledError());
     const signal = mockGenerate.mock.calls[0][0].config?.abortSignal;
     active.abort();
     await pending;

@@ -1,3 +1,4 @@
+import { TurnCancelledError } from '../../chat/application/ports/text-generation.error';
 import { DECISION_SCHEMAS } from './decision-schemas';
 import {
   parseInputDecision,
@@ -349,13 +350,13 @@ describe('Groq structured decisions and context', () => {
     controller.abort();
     await expect(
       adapter.generate({ ...input, signal: controller.signal }),
-    ).rejects.toEqual(new TextGenerationError('timeout'));
+    ).rejects.toEqual(new TurnCancelledError());
     expect(mockCreate).not.toHaveBeenCalled();
     const active = new AbortController();
     mockCreate.mockImplementation(() => new Promise(() => {}));
     const pending = expect(
       adapter.generate({ ...input, signal: active.signal }),
-    ).rejects.toEqual(new TextGenerationError('timeout'));
+    ).rejects.toEqual(new TurnCancelledError());
     const signal = mockCreate.mock.calls[0][1].signal;
     active.abort();
     await pending;

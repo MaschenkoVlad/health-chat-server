@@ -2,10 +2,10 @@
 
 ## Purpose and status
 
-Implemented Phase 4: bounded stateless multi-turn chat with classification and
-pre-delivery review, preserving Phase 3 aliases and endpoints. Public limits,
+Implemented Phase 5: bounded stateless multi-turn chat with classification and
+pre-delivery review, real provider streaming, SSE and cancellation, preserving aliases and endpoints. Public limits,
 examples, outcomes and errors live in the [canonical API contract](../api/chat.md).
-No persistence, authentication, streaming, RAG or tools are introduced.
+No persistence, authentication, RAG or tools are introduced.
 
 ## Contracts and flow
 
@@ -19,7 +19,7 @@ starts a turn deadline, resolves the alias, selects context, classifies, validat
 the decision and applies risk-first policy. Only routine in-scope content proceeds
 to generation and review. A candidate is returned only on validated `allow`.
 Explicit blocks/negative decisions use localized server templates; failed checks
-return errors. The use case retains no messages and never retries or falls back.
+return errors. The use case retains messages only during the active turn and never retries or falls back.
 
 [ModelRegistryPort](../../src/modules/chat/application/ports/model-registry.port.ts)
 returns text and structured-decision capabilities plus server budgets. Both refer
@@ -27,6 +27,15 @@ to the same configured adapter/model. [ListModelsUseCase](../../src/modules/chat
 reads safe metadata from this registry without network I/O. The
 [composition root](../../src/modules/chat/chat.module.ts) owns concrete SDK adapters;
 application code owns no provider selection branches or transport details.
+
+`execute` and `executeStream` share one private pipeline. JSON calls generate;
+SSE calls stream and collects a bounded candidate before the same review. The
+[application buffer](../../src/modules/chat/application/review-buffer.ts) preserves
+original chunks. The [writer](../../src/modules/chat/presentation/streaming/sse-writer.ts)
+owns framing, headers, backpressure and terminal events, while the controller
+owns Express response close/error listeners and error/status mapping.
+See the [exact SSE contract](../api/chat-streaming.md) for negotiation, bounds,
+latency, cancellation and error semantics. Application code stays HTTP-independent.
 
 ## Security and lifecycle
 
@@ -57,3 +66,6 @@ Run [configured checks](../../README.md#checks). Learn
 [structured decisions](../learning/structured-outputs.md),
 [context selection](../learning/context-management.md) and
 [guardrail trade-offs/evaluation](../learning/guardrails.md).
+
+Phase 5 tests and the request-tracing exercise are linked in the
+[streaming guide](../learning/llm-streaming.md#verification-and-exercise).
