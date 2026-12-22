@@ -1,6 +1,6 @@
 # Architecture overview
 
-## Implemented: Phase 4
+## Implemented: Phase 5
 
 One NestJS/Express process is a modular monolith. Health owns liveness. Chat owns
 stateless orchestration, context selection, decision policy, templates and ports.
@@ -9,7 +9,7 @@ signals and sanitized upstream errors. The separate frontend uses the
 [canonical HTTP contract](../api/chat.md); its repository is unchanged.
 
 There is no domain model needed for this orchestration, no database, auth,
-streaming, memory service, tool execution, agent loop or RAG. Plain TypeScript
+memory service, tool execution, agent loop or RAG. Plain TypeScript
 policies/use cases do not import NestJS, HTTP, provider SDKs or concrete adapters.
 
 | Boundary                  | Source and responsibility                                                                                                                                                                                                                                |
@@ -70,7 +70,10 @@ shows early safety decisions and error exits.
 
 ### One request: actual callers
 
-This sequence follows
+This sequence shows the preserved JSON path. SSE shares the same private pipeline;
+its generation uses `stream` and bounded accumulation. The reviewed delivery then
+passes to the presentation writer. See the [SSE sequence](../learning/llm-streaming.md#two-different-streams).
+The JSON sequence follows
 [SendMessageUseCase.execute](../../src/modules/chat/application/use-cases/send-message.use-case.ts).
 `selected.generator` and `selected.decisions` refer to the same configured adapter
 instance. They name two capabilities, not two different providers. Registry lookup,
@@ -194,9 +197,21 @@ retain dependencies/configuration only. No guest history, accounts or raw-conten
 logs exist. History and candidate are untrusted data. Output is buffered until
 review permits delivery; server templates replace unsafe/rejected text. SDK and
 parser failures are rebuilt without sensitive payloads. Deadlines bound local
-waiting, not provider-side computation or billing. Browser disconnect propagation
-and streaming are deferred.
+waiting, not provider-side computation or billing. Response disconnect propagates
+AbortSignal through every stage, including provider iteration. The shared CallScope
+implements bounded waits; the turn deadline still owns overall elapsed time.
 
 The [ADR](../adr/003-stateless-guardrail-pipeline.md) records why separate capabilities
 and pre-delivery review were chosen. [Chat module](../modules/chat.md) and
 [learning guides](../learning/guardrails.md) link tests and safety limitations.
+
+## Reviewed streaming boundary
+
+`TextGenerationPort` adds stream alongside generate; the same MODEL_REGISTRY
+binding supplies both. Provider chunks remain private application data until the
+existing structured review passes. The controller negotiates Accept, calls
+execute/executeStream and owns Express response lifecycle. SseWriter starts headers
+only after a ReviewedDelivery exists, so provider failures preserve ordinary JSON
+status codes. Output delivery is bounded and waits for socket drain. There is no
+SDK/Express dependency in the use case. See the [decision](../adr/004-reviewed-provider-streaming.md),
+[contract](../api/chat-streaming.md) and [learning guide](../learning/llm-streaming.md).

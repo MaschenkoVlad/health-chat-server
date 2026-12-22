@@ -24,7 +24,10 @@ model, duplicate selection path or cross-provider fallback exists.
 
 ## Exact schemas and parsing
 
-Each provider adapter has two public operations and one private implementation:
+The non-streaming path has two public operations and one private implementation.
+Phase 5 additionally provides `stream` for text generation; structured decisions
+remain non-streaming (including Groq, whose structured mode does not support
+streaming). See [provider streaming](llm-streaming.md).
 
 | Method              | Responsibility                                                                                               |
 | ------------------- | ------------------------------------------------------------------------------------------------------------ |
@@ -36,7 +39,7 @@ Each provider adapter has two public operations and one private implementation:
 Sharing `complete` avoids duplicating provider transport handling. It is private
 to each adapter; Groq and Gemini have separate implementations because their SDK
 arguments and response formats differ. Only the public application ports are
-visible to `SendMessageUseCase`. One public method invocation calls `complete`
+visible to `SendMessageUseCase`. Each `generate`/`decide` invocation calls `complete`
 once and makes at most one upstream attempt; the wrapper adds no extra LLM call.
 
 The [wire schemas](../../src/modules/llm/adapters/decision-schemas.ts) use only object,

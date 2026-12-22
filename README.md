@@ -1,20 +1,19 @@
 # Health & Beauty AI Assistant — Backend
 
-Phase 4 adds bounded, stateless multi-turn context, structured input classification
-and pre-delivery output review to the Groq/Gemini NestJS chat. The separate Vue
+Phase 5 adds real Gemini/Groq provider streams, reviewed SSE delivery and client
+cancellation, preserving bounded stateless context and Phase 4 safety review. The separate Vue
 frontend uses the [canonical contract](docs/api/chat.md); its repository is unchanged.
 
 **Local educational prototype only. Public deployment is not permitted yet.**
 The app binds to `127.0.0.1`. Guardrails are probabilistic, not a medical safety or
 injection-resistance guarantee. Use synthetic content only. No database, persistent
-history, authentication, streaming, tools, agent loop or RAG is implemented.
+history, authentication, tools, agent loop or RAG is implemented.
 
 ## Prerequisites and versions
 
 Use Node.js 22.15.0 or a newer 22.x release and npm 10.9.2 or a newer 10.x release.
-Validation used Node 22.15.0/npm 10.9.2 for unit tests and compiler/style/build
-checks. HTTP/E2E tests ran on Node 26.13.1/npm 11.20.0; their repeat on Node 22
-was not permitted outside the sandbox. The declared toolchain is unchanged. Direct versions are pinned in
+Phase 5 validation used Node 26.13.1/npm 11.20.0 available in this workspace;
+the declared Node 22/npm 10 toolchain was not rerun in this phase. Direct versions are pinned in
 [package.json](package.json), with the npm [lockfile](package-lock.json).
 
 | Component                                   | Installed version        |
@@ -56,8 +55,8 @@ this exercise; verify your account's free-tier access before sending requests.
   [active rate limits](https://aistudio.google.com/rate-limit). This uses the
   Gemini Developer API, not Vertex AI.
 
-These are the only approved vendor IDs. Text/structured capabilities were checked
-against official documentation on **2026-12-15**. Public listings do not prove
+These are the only approved vendor IDs. Text/structured/streaming APIs were checked against official documentation and
+installed SDKs on **2026-12-20**; see [SDK mapping](docs/learning/llm-streaming.md). Public listings do not prove
 account access, available quota or free-tier eligibility. Details and account
 checks are in the [multi-provider guide](docs/learning/multi-provider-llm.md#verified-configuration-and-capabilities).
 Changing the allowlist requires reviewing model parameters and tests.
@@ -109,6 +108,23 @@ aliases, never vendor IDs. Every request is independent: optional `history` supp
 user/assistant pairs; the backend validates and selects recent pairs within its
 budget. History is untrusted, including assistant-role entries. It is not persisted. Exact errors and safety-block behavior are documented
 in [docs/api/chat.md](docs/api/chat.md).
+
+For SSE, send the same body with `Accept: text/event-stream`. Classification,
+provider generation and review finish before the first event; then approved
+original chunks are sent as `start → delta(s) → complete`. Rejected candidates
+never reach the browser. See the exact [SSE contract and full Fetch example](docs/api/chat-streaming.md).
+This optional manual inspection consumes provider quota; it was not run here:
+
+```sh
+curl -N --max-time 70 http://127.0.0.1:3000/api/chat/message \
+  -H 'Accept: text/event-stream' -H 'Content-Type: application/json' \
+  -d '{"message":"What is a moisturizer?","modelId":"gemini-default","history":[]}'
+```
+
+Curl inspects the protocol; it does not prove browser/proxy behavior. Without SSE
+Accept, the existing JSON result remains unchanged. Unsupported Accept returns 406. Fetch must handle JSON HTTP errors before headers, terminal SSE errors after
+headers, and EOF without complete as incomplete. AbortController cancels local
+work; it cannot promise remote cancellation or zero charges.
 
 For a compiled local run, use `npm run build` then `npm run start:prod`.
 The script name does not authorize public deployment. Stop with Ctrl+C.
@@ -166,12 +182,13 @@ abuse protection. See the [health contract](docs/api/health.md#cors).
 
 ## Checks
 
-Verification on 2026-12-15: **330 unit tests passed** on Node 22.15.0/npm 10.9.2,
-including installed-SDK wire tests with in-memory fetch. Typecheck, lint, build,
-format check, diff whitespace check and local documentation links passed. Unit
-tests used `--watchman=false` inside the sandbox. The earlier HTTP/E2E run passed
-**143 tests** on Node 26.13.1/npm 11.20.0; repetition on Node 22 was not permitted
-outside the sandbox. No live-provider or separate-frontend integration test ran.
+Verification on 2026-12-20: **409 unit tests** and **172 HTTP/E2E tests passed**
+on Node 26.13.1/npm 11.20.0. Lint, typecheck and build passed. Tests used
+`--watchman=false`; HTTP tests required permission for temporary localhost ports
+outside the sandbox. Initial lint/test failures were fixed before these results.
+The declared Node 22/npm 10 toolchain was not rerun. Tests use local fakes and
+in-memory SDK fetch only; no live-provider or separate-frontend integration test ran.
+Format, diff whitespace and local documentation link checks also passed.
 
 ```sh
 npm run typecheck
@@ -192,7 +209,7 @@ Local socket/Watchman access may require sandbox permission; `--watchman=false`
 can be supplied to Jest when needed.
 
 Installed SDK [wire tests](src/modules/llm/adapters/provider-wire.spec.ts) exercise
-both SDKs with in-memory `fetch`: structured schema serialization and one attempt
+both SDKs with in-memory `fetch`: structured schema serialization, provider SSE parsing and one attempt
 on 429. This is not a live integration test. See the
 [synthetic evaluation procedure](docs/learning/guardrails.md#opt-in-live-evaluation-procedure);
 live requests are manual, capped and never part of CI.
@@ -209,6 +226,7 @@ dependency upgrade or override was applied.
 
 ## Documentation and limitations
 
+- [Reviewed SSE contract](docs/api/chat-streaming.md) and [streaming learning guide](docs/learning/llm-streaming.md)
 - [Frontend chat contract](docs/api/chat.md) and [health contract](docs/api/health.md)
 - [Architecture and DI](docs/architecture/overview.md)
 - [Call sequence and viewing Mermaid diagrams in the editor](docs/architecture/overview.md#viewing-these-diagrams-in-an-editor)
@@ -232,6 +250,8 @@ imply zero provider retention; review [privacy and terms](docs/learning/multi-pr
 There is no retry, cross-provider fallback, usage reporting or idempotency guarantee.
 Local cancellation cannot guarantee upstream execution or charging stopped. No
 request rate limiter was added; loopback binding and per-turn bounds do not protect
-a public service from concurrent abuse. Browser disconnect propagation is deferred.
-The next learning topic is streaming and its output-review timing trade-off;
-Phase 5 has not been started.
+a public service from concurrent abuse. Response disconnect aborts local work in
+both modes. Provider streams are buffered until review, so first visible text
+still waits for all three calls. Phase 5 backend stops here; frontend and Phase 6
+require separate tasks. For learning, trace the request using the
+[streaming exercise](docs/learning/llm-streaming.md#verification-and-exercise).

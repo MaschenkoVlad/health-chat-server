@@ -50,6 +50,9 @@ Live model/account behavior remains unverified. Streaming must separately revisi
 when review occurs and what, if any, unvalidated text may be delivered. This ADR
 does not authorize implementing that phase.
 
+Phase 5 now preserves this review rule with bounded private provider streams,
+as recorded in [ADR-004](004-reviewed-provider-streaming.md).
+
 ## References
 
 - [API contract](../api/chat.md)

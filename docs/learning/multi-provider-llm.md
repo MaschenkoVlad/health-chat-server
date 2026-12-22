@@ -68,7 +68,9 @@ the remaining [turn deadline](guardrails.md#deadlines-and-attempts).
 SDK serialization and an in-memory fetch response. They verify schema fields and
 one attempt on 429 without external traffic. These tests establish local SDK
 behavior, not real API acceptance. Abort may not stop provider work or charges;
-browser disconnect propagation is deferred.
+response disconnect now aborts local work in both JSON and SSE. Phase 5 adds
+actual provider iterators and disables Gemini automatic continuation; see the
+[streaming guide](llm-streaming.md) for mapping and lifecycle details.
 
 ## Safety and privacy
 

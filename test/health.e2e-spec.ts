@@ -40,7 +40,7 @@ describe.each([
         new ConfiguredModelRegistry([
           {
             metadata: { id: 'groq-default', provider: 'groq', label: 'Groq' },
-            generator: { generate },
+            generator: { generate, stream: jest.fn() },
             decisions: { decide: jest.fn() },
             timeoutMs: 20000,
             maxOutputTokens: 512,

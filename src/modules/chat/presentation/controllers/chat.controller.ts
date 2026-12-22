@@ -1,3 +1,7 @@
+import { randomUUID } from 'node:crypto';
+import type { Request, Response } from 'express';
+import { negotiateResponse } from '../streaming/negotiate-response';
+import { SseWriter } from '../streaming/sse-writer';
 import {
   Body,
   BadRequestException,
@@ -7,6 +11,8 @@ import {
   HttpException,
   HttpStatus,
   Post,
+  Req,
+  Res,
 } from '@nestjs/common';
 import { SendMessageUseCase } from '../../application/use-cases/send-message.use-case';
 import { ListModelsUseCase } from '../../application/use-cases/list-models.use-case';
@@ -16,11 +22,11 @@ import {
 } from '../../application/ports/model-registry.port';
 import {
   TextGenerationError,
+  TurnCancelledError,
   type TextGenerationErrorCode,
 } from '../../application/ports/text-generation.error';
 import { SendMessageDto } from '../dto/send-message.dto';
 import { ContextBudgetError } from '../../application/context/dialogue';
-import type { ChatReply } from '../../application/guardrails/decisions';
 
 const failures: Record<
   TextGenerationErrorCode,
@@ -71,14 +77,70 @@ export class ChatController {
 
   @Post('message')
   @HttpCode(HttpStatus.OK)
-  async message(@Body() body: SendMessageDto): Promise<ChatReply> {
+  async message(
+    @Body() body: SendMessageDto,
+    @Req() request: Request,
+    @Res() response: Response,
+  ): Promise<void> {
+    const mode = negotiateResponse(request.get('accept'));
+    response.vary('Accept');
+    const controller = new AbortController();
+    // Response close detects loss while provider work is pending. Request close may
+    // mean normal body completion, so it is deliberately not used.
+    const disconnected = () => {
+      if (!response.writableFinished) controller.abort();
+    };
+    const failed = () => controller.abort();
+    response.once('close', disconnected);
+    response.once('error', failed);
+    const writer = new SseWriter(response, controller.signal);
     try {
-      return await this.sendMessage.execute(
-        body.message,
-        body.modelId,
-        body.history,
-      );
+      if (response.destroyed) controller.abort();
+      if (mode === 'sse') {
+        const delivery = await this.sendMessage.executeStream(
+          body.message,
+          body.modelId,
+          body.history,
+          controller.signal,
+        );
+        await writer.deliver(delivery, randomUUID());
+      } else {
+        const reply = await this.sendMessage.execute(
+          body.message,
+          body.modelId,
+          body.history,
+          controller.signal,
+        );
+        if (
+          !controller.signal.aborted &&
+          !response.destroyed &&
+          !response.writableEnded
+        )
+          response.status(200).json(reply);
+      }
     } catch (error: unknown) {
+      if (controller.signal.aborted || response.destroyed) return;
+      if (error instanceof TurnCancelledError) {
+        // An SDK-originated abort can occur before the peer closes. End this
+        // cancelled transport too, rather than leaving an unanswered connection.
+        response.destroy();
+        return;
+      }
+      if (response.headersSent) {
+        const failure =
+          error instanceof TextGenerationError
+            ? failures[error.code]
+            : {
+                code: 'STREAM_FAILURE',
+                message: 'The response stream failed.',
+              };
+        writer.fail(failure.code, failure.message);
+        return;
+      }
+      // A synchronous header/flush failure can leave pending SSE headers uncommitted.
+      response.removeHeader('Content-Type');
+      response.removeHeader('Cache-Control');
+      response.removeHeader('X-Accel-Buffering');
       if (error instanceof InvalidModelError) throw new BadRequestException();
       if (error instanceof ContextBudgetError) {
         throw new HttpException(
@@ -104,6 +166,10 @@ export class ChatController {
         },
         500,
       );
+    } finally {
+      controller.abort();
+      response.off('close', disconnected);
+      response.off('error', failed);
     }
   }
 }

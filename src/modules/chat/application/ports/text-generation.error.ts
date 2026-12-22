@@ -17,3 +17,11 @@ export class TextGenerationError extends Error {
     this.name = 'TextGenerationError';
   }
 }
+
+/** Local caller cancellation; never report a disconnected client as provider failure. */
+export class TurnCancelledError extends Error {
+  constructor() {
+    super('The turn was cancelled.');
+    this.name = 'TurnCancelledError';
+  }
+}
