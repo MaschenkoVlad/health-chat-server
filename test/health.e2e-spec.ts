@@ -74,16 +74,16 @@ describe.each([
     },
   );
 
-  it('applies the configured CORS policy without allowing credentials', async () => {
+  it('allows credentials only for the configured browser origin', async () => {
     const response = await request(server)
       .get('/api/health')
       .set('Origin', 'http://localhost:5173')
       .expect(200);
 
     expect(response.headers['access-control-allow-origin']).toBe(origin);
-    expect(
-      response.headers['access-control-allow-credentials'],
-    ).toBeUndefined();
+    expect(response.headers['access-control-allow-credentials']).toBe(
+      origin ? 'true' : undefined,
+    );
   });
 
   it('does not grant CORS access to another origin', async () => {

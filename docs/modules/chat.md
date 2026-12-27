@@ -5,7 +5,7 @@
 Implemented Phase 5: bounded stateless multi-turn chat with classification and
 pre-delivery review, real provider streaming, SSE and cancellation, preserving aliases and endpoints. Public limits,
 examples, outcomes and errors live in the [canonical API contract](../api/chat.md).
-No persistence, authentication, RAG or tools are introduced.
+The generation pipeline remains stateless. Phase 6 composes authentication and persistence around it in [ConversationsModule](../../src/modules/conversations/conversations.module.ts); no RAG or tools are introduced.
 
 ## Contracts and flow
 
@@ -32,7 +32,7 @@ application code owns no provider selection branches or transport details.
 SSE calls stream and collects a bounded candidate before the same review. The
 [application buffer](../../src/modules/chat/application/review-buffer.ts) preserves
 original chunks. The [writer](../../src/modules/chat/presentation/streaming/sse-writer.ts)
-owns framing, headers, backpressure and terminal events, while the controller
+owns framing, headers, backpressure and terminal events, while the shared `deliverChat` HTTP helper
 owns Express response close/error listeners and error/status mapping.
 See the [exact SSE contract](../api/chat-streaming.md) for negotiation, bounds,
 latency, cancellation and error semantics. Application code stays HTTP-independent.

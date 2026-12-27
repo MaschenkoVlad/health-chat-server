@@ -21,3 +21,9 @@ process.env.CHAT_TURN_TIMEOUT_MS = '60000';
 process.env.CHAT_CONTEXT_BUDGET = '65536';
 process.env.CHAT_DECISION_MAX_OUTPUT_TOKENS = '2048';
 process.env.CHAT_REVIEW_MAX_OUTPUT_TOKENS = '2048';
+
+process.env.DATABASE_URL =
+  process.env.TEST_DATABASE_URL ??
+  'postgresql://synthetic@127.0.0.1:5434/health_chat_test';
+process.env.AUTH_JWT_SECRET = 'ab'.repeat(32);
+process.env.AUTH_COOKIE_SECURE = 'true';

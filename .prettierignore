@@ -7,3 +7,5 @@ AGENTS.md
 docs/agent/
 .env
 .env.*
+
+src/infrastructure/database/generated/

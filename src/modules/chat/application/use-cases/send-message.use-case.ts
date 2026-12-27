@@ -64,6 +64,17 @@ export class SendMessageUseCase {
     return this.run(message, modelId, history, true, signal);
   }
 
+  /** Approved delivery used by private persistence before transport starts. */
+  executeReviewed(
+    message: string,
+    modelId: string | undefined,
+    history: readonly DialogueTurn[],
+    streaming: boolean,
+    signal: AbortSignal,
+  ): Promise<ReviewedDelivery> {
+    return this.run(message, modelId, history, streaming, signal);
+  }
+
   private async run(
     message: string,
     modelId: string | undefined,

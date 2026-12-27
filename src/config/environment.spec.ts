@@ -1,9 +1,15 @@
 import {
   APPROVED_GROQ_MODEL,
   APPROVED_GEMINI_MODEL,
-  validateEnvironment as validate,
+  validateEnvironment as validateRaw,
 } from './environment';
 
+const accountSettings = {
+  DATABASE_URL: 'postgresql://synthetic@127.0.0.1:5434/health_chat_test',
+  AUTH_JWT_SECRET: 'ab'.repeat(32),
+};
+const validate = (values: Record<string, unknown>) =>
+  validateRaw({ ...accountSettings, ...values });
 const fakeGroq = {
   GROQ_API_KEY: 'synthetic-test-key',
   GROQ_MODEL: APPROVED_GROQ_MODEL,
@@ -19,6 +25,8 @@ describe('validateEnvironment', () => {
   it('requires at least one provider and supports Gemini-only or both', () => {
     expect(() => validate({})).toThrow('Configure at least one provider');
     expect(validate(fakeGemini)).toEqual({
+      ...accountSettings,
+      AUTH_COOKIE_SECURE: true,
       PORT: 3000,
       CHAT_TURN_TIMEOUT_MS: 60000,
       CHAT_CONTEXT_BUDGET: 65536,
@@ -91,6 +99,8 @@ describe('validateEnvironment', () => {
   });
   it('uses port 3000 and disables CORS when optional settings are absent', () => {
     expect(validateEnvironment({})).toEqual({
+      ...accountSettings,
+      AUTH_COOKIE_SECURE: true,
       PORT: 3000,
       CHAT_TURN_TIMEOUT_MS: 60000,
       CHAT_CONTEXT_BUDGET: 65536,

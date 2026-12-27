@@ -25,6 +25,7 @@ export class SseWriter {
   constructor(
     private readonly response: Response,
     private readonly signal: AbortSignal,
+    private readonly privateResponse = false,
   ) {}
 
   private end(data?: string): void {
@@ -86,7 +87,9 @@ export class SseWriter {
     this.response.status(200);
     this.response.set({
       'Content-Type': 'text/event-stream; charset=utf-8',
-      'Cache-Control': 'no-cache, no-transform',
+      'Cache-Control': this.privateResponse
+        ? 'no-store, no-transform'
+        : 'no-cache, no-transform',
       'X-Accel-Buffering': 'no',
     });
     // Node's flushHeaders exists on the installed Express adapter. No Connection header.

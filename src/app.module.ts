@@ -1,3 +1,5 @@
+import { AuthModule } from './modules/auth/auth.module';
+import { ConversationsModule } from './modules/conversations/conversations.module';
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { validateEnvironment } from './config/environment';
@@ -13,6 +15,8 @@ import { ChatModule } from './modules/chat/chat.module';
       validate: validateEnvironment,
       skipProcessEnv: true,
     }),
+    AuthModule,
+    ConversationsModule,
     HealthModule,
     ChatModule,
   ],

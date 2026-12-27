@@ -29,6 +29,8 @@ describe.each([
       // setup-env.ts supplies fake credentials and a fetch implementation that rejects.
       // Unlike chat HTTP tests, this verifies the production adapter factory itself.
       const environment = validateEnvironment({
+        DATABASE_URL: 'postgresql://synthetic@127.0.0.1:5434/health_chat_test',
+        AUTH_JWT_SECRET: 'ab'.repeat(32),
         ...(groq
           ? { GROQ_API_KEY: 'synthetic', GROQ_MODEL: APPROVED_GROQ_MODEL }
           : {}),

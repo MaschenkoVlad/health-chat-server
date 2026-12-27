@@ -1,18 +1,19 @@
 # Health & Beauty AI Assistant — Backend
 
-Phase 5 adds real Gemini/Groq provider streams, reviewed SSE delivery and client
-cancellation, preserving bounded stateless context and Phase 4 safety review. The separate Vue
-frontend uses the [canonical contract](docs/api/chat.md); its repository is unchanged.
+Phase 6 adds PostgreSQL persistence, email/password sessions and owner-scoped
+conversations around the existing reviewed JSON/SSE generation pipeline. Guest chat
+stays stateless. The separate Vue repository is unchanged; use the canonical
+[auth](docs/api/auth.md), [conversation](docs/api/conversations.md) and
+[streaming](docs/api/chat-streaming.md) contracts for the frontend handoff.
 
 **Local educational prototype only. Public deployment is not permitted yet.**
-The app binds to `127.0.0.1`. Guardrails are probabilistic, not a medical safety or
-injection-resistance guarantee. Use synthetic content only. No database, persistent
-history, authentication, tools, agent loop or RAG is implemented.
+The app binds to `127.0.0.1`. Guardrails are probabilistic; use synthetic data only.
+Offline synchronization, tools, agent loops and RAG remain outside this phase.
 
 ## Prerequisites and versions
 
 Use Node.js 22.15.0 or a newer 22.x release and npm 10.9.2 or a newer 10.x release.
-Phase 5 validation used Node 26.13.1/npm 11.20.0 available in this workspace;
+Phase 6 validation used Node 26.13.1/npm 11.20.0 available in this workspace;
 the declared Node 22/npm 10 toolchain was not rerun in this phase. Direct versions are pinned in
 [package.json](package.json), with the npm [lockfile](package-lock.json).
 
@@ -37,8 +38,15 @@ added. See the [toolchain ADR](docs/adr/001-foundation-toolchain.md).
 
 ```sh
 npm ci
+npm run db:generate
 cp -n .env.example .env
 ```
+
+First configure independent `AUTH_JWT_SECRET`, `POSTGRES_PASSWORD` and matching
+`DATABASE_URL`, then `docker compose up -d db` and `npm run db:migrate` against your
+identified new development database. Follow the [database setup and recovery guide](docs/learning/accounts-persistence.md).
+For the existing local browser proxy use `FRONTEND_ORIGIN=http://localhost:5173`
+and the explicit loopback-only `AUTH_COOKIE_SECURE=false` exception.
 
 Configure one or both providers locally. Keep credentials exclusively on the
 backend and never commit `.env`. The template keeps the existing Groq settings
@@ -148,6 +156,12 @@ The script name does not authorize public deployment. Stop with Ctrl+C.
 | `CHAT_DECISION_MAX_OUTPUT_TOKENS` | `2048`                          | Decimal integer 1024..4096; includes reasoning/thinking allowance.                      |
 | `CHAT_REVIEW_MAX_OUTPUT_TOKENS`   | `2048`                          | Decimal integer 1024..4096; includes reasoning/thinking allowance.                      |
 
+Database/auth settings are now required: `DATABASE_URL` must identify a PostgreSQL
+database, `AUTH_JWT_SECRET` must be 64 hex characters containing independently
+generated 32-byte key material, and `AUTH_COOKIE_SECURE` defaults to true. False is
+allowed only with a loopback HTTP frontend origin. `POSTGRES_PASSWORD` is consumed
+by Compose, not the Nest application. See [.env.example](.env.example).
+
 There are no enable flags. A provider is disabled only when **all four of its
 settings are absent**. Any supplied setting, including an empty value or a budget
 alone, opts it into validation. Both key and approved model are then required.
@@ -174,23 +188,28 @@ heuristic from actual tokens and reported usage.
 precedence. Restart after changes. Validated configuration is used without later
 fallback to unvalidated process values. Real keys were neither read nor created.
 
-CORS behavior is unchanged: use the exact local frontend origin, for example
+Browser session setup: use the exact local frontend origin, for example
 `http://localhost:5173`, with no trailing slash, path, credentials, query, fragment,
 wildcard or list. Scheme/host/port must match; explicit default ports and uppercase
-hosts are rejected. Credentials remain disabled. CORS is not authentication or
-abuse protection. See the [health contract](docs/api/health.md#cors).
+hosts are rejected. Credentialed CORS is now enabled only for this exact origin. All auth POSTs additionally require the Origin and `X-Requested-With: HealthBeautyAI` checks. See the [auth contract](docs/api/auth.md).
 
 ## Checks
 
-Verification on 2026-12-20: **409 unit tests** and **172 HTTP/E2E tests passed**
-on Node 26.13.1/npm 11.20.0. Lint, typecheck and build passed. Tests used
-`--watchman=false`; HTTP tests required permission for temporary localhost ports
-outside the sandbox. Initial lint/test failures were fixed before these results.
-The declared Node 22/npm 10 toolchain was not rerun. Tests use local fakes and
-in-memory SDK fetch only; no live-provider or separate-frontend integration test ran.
-Format, diff whitespace and local documentation link checks also passed.
+Verified on 2026-12-22 with Node 26.13.1/npm 11.20.0: **429 unit tests**, **172
+HTTP regression tests**, and **40 opt-in PostgreSQL/HTTP tests** passed. Lint,
+typecheck, build, formatting, diff whitespace and local Markdown file links passed.
+The tracked migration was applied to an empty disposable PostgreSQL 17.7 database;
+client generation and migration status passed. A compiled CommonJS smoke also verified health, synthetic registration and bearer identity against PostgreSQL. Database evidence comprises 5 tests
+for 6A, 17 for 6B and 18 for 6C, including actual socket disconnects. Earlier test
+setup/CORS/mock failures were corrected before these results.
+
+The opt-in `npm run test:db` requires the separate disposable PostgreSQL instance;
+see [commands and evidence](docs/learning/accounts-persistence.md#disposable-integration-database).
+Default HTTP runs skip those 40 database tests, which were run separately.
+No live model calls, Node 22 run or frontend browser/proxy integration were performed.
 
 ```sh
+npm run db:generate
 npm run typecheck
 npm run lint
 npm run format:check
@@ -218,14 +237,18 @@ live requests are manual, capped and never part of CI.
 The latter two rewrite files; check scripts do not. Agent instructions are excluded
 from formatting.
 
-The 2026-12-07 audit found **0 production vulnerabilities** and **20 development
-findings** (19 moderate, 1 critical). The critical finding concerns Windows command
-injection in existing `cross-spawn` 7.0.6; that version was already in the Phase 2
-lockfile. That audit was not rerun in Phase 4. No forced audit fix, unrelated
-dependency upgrade or override was applied.
+The 2026-12-22 production audit (`npm audit --omit=dev`) reports **0 findings**.
+The full install audit still reports **20 development-tool findings** (19 moderate,
+1 critical). The existing development `cross-spawn` remains unchanged. Newly
+introduced Prisma/Argon2 paths use scoped same-major overrides for patched
+`effect` 3.22.1, `mysql2` 3.25.0 and `cross-spawn` 7.1.1; see the
+[dependency rationale](docs/learning/accounts-persistence.md#dependency-audit).
+No forced audit fix or unrelated direct dependency upgrade was applied.
 
 ## Documentation and limitations
 
+- [Accounts/database learning guide](docs/learning/accounts-persistence.md) and [session/turn ADR](docs/adr/005-account-sessions-and-atomic-turns.md)
+- [Auth API](docs/api/auth.md) and [private conversations API](docs/api/conversations.md)
 - [Reviewed SSE contract](docs/api/chat-streaming.md) and [streaming learning guide](docs/learning/llm-streaming.md)
 - [Frontend chat contract](docs/api/chat.md) and [health contract](docs/api/health.md)
 - [Architecture and DI](docs/architecture/overview.md)
@@ -244,14 +267,12 @@ dependency upgrade or override was applied.
 - [Model registry decision](docs/adr/002-configured-model-registry.md)
 - [Agent instructions](AGENTS.md) and [documentation guidelines](docs/agent/documentation-guidelines.md)
 
-No live generation or account-specific quota was verified. No billing changes,
-commits, pushes or deployments were performed. Backend statelessness does not
-imply zero provider retention; review [privacy and terms](docs/learning/multi-provider-llm.md#safety-and-privacy).
-There is no retry, cross-provider fallback, usage reporting or idempotency guarantee.
-Local cancellation cannot guarantee upstream execution or charging stopped. No
-request rate limiter was added; loopback binding and per-turn bounds do not protect
-a public service from concurrent abuse. Response disconnect aborts local work in
-both modes. Provider streams are buffered until review, so first visible text
-still waits for all three calls. Phase 5 backend stops here; frontend and Phase 6
-require separate tasks. For learning, trace the request using the
-[streaming exercise](docs/learning/llm-streaming.md#verification-and-exercise).
+No live generation, account-specific quota, or frontend browser/proxy integration
+was verified. No commits, pushes or deployments were performed. Provider retention
+is separate from backend deletion. There is no exactly-once inference guarantee:
+concurrent requests can consume quota before a revision conflict, and a commit can
+win a late cancellation. Reconcile uncertain private delivery by clientTurnId.
+
+Auth throttling is per-process/IP only; guest/private generation still needs
+public-deployment abuse controls. Expired session records have no automatic purge
+job yet. Stop at Phase 6; the next exercise is the [refresh-replay transaction](docs/api/auth.md#concurrent-refresh-example), not implementing synchronization.

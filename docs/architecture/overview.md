@@ -1,6 +1,6 @@
 # Architecture overview
 
-## Implemented: Phase 5
+## Implemented: Phase 6
 
 One NestJS/Express process is a modular monolith. Health owns liveness. Chat owns
 stateless orchestration, context selection, decision policy, templates and ports.
@@ -215,3 +215,18 @@ only after a ReviewedDelivery exists, so provider failures preserve ordinary JSO
 status codes. Output delivery is bounded and waits for socket drain. There is no
 SDK/Express dependency in the use case. See the [decision](../adr/004-reviewed-provider-streaming.md),
 [contract](../api/chat-streaming.md) and [learning guide](../learning/llm-streaming.md).
+
+## Account and persistence boundary (Phase 6)
+
+`AuthModule` wires identity, credential and token ports; `ConversationsModule`
+wires owner-scoped persistence and `SendPrivateMessageUseCase`. Both share one
+`DatabaseModule` pool, with no core import of Prisma or HTTP. The private use case
+runs snapshot → existing generation/review → atomic commit → shared delivery.
+Guest generation never calls storage. A bearer guard supplies verified identity;
+all persistence predicates enforce that identity again.
+
+The [accounts guide](../learning/accounts-persistence.md) explains the ER model,
+constraints, pooling, transaction boundaries and race timelines. The canonical
+[auth](../api/auth.md) and [conversation](../api/conversations.md) contracts define
+cookies, CORS, pagination, revision conflicts and reconciliation. See
+[ADR-005](../adr/005-account-sessions-and-atomic-turns.md) for the trade-offs.
