@@ -72,7 +72,7 @@ class CompleteHistoryPairs implements ValidatorConstraintInterface {
 /** Strict Phase 4 request body; only omission allows defaults, never null.
  * @see docs/api/chat.md
  */
-export class SendMessageDto {
+export class MessageInputDto {
   @Transform(({ value }: { value: unknown }) =>
     typeof value === 'string' ? value.trim() : value,
   )
@@ -84,7 +84,10 @@ export class SendMessageDto {
   @IsString()
   @IsNotEmpty()
   modelId?: string;
+}
 
+/** Guest-only context supplied by the browser. */
+export class SendMessageDto extends MessageInputDto {
   @ValidateIf((_object: unknown, value: unknown) => value !== undefined)
   @IsArray()
   @ArrayMaxSize(CHAT_LIMITS.historyEntries)

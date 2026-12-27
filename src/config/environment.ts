@@ -1,4 +1,8 @@
 import {
+  validateAccountsEnvironment,
+  type AccountsEnvironment,
+} from './accounts-environment';
+import {
   DEFAULT_CHAT_POLICY,
   estimateCalls,
 } from '../modules/chat/application/context/context-policy';
@@ -32,7 +36,10 @@ export interface GeminiConfiguration {
  * @see README.md
  */
 export interface AppEnvironment
-  extends Partial<GroqConfiguration>, Partial<GeminiConfiguration> {
+  extends
+    AccountsEnvironment,
+    Partial<GroqConfiguration>,
+    Partial<GeminiConfiguration> {
   PORT: number;
   FRONTEND_ORIGIN?: string;
   CHAT_TURN_TIMEOUT_MS: number;
@@ -59,6 +66,7 @@ export function validateEnvironment(
   }
 
   const validated: AppEnvironment = {
+    ...validateAccountsEnvironment(environment),
     PORT: port,
     CHAT_TURN_TIMEOUT_MS: boundedInteger(
       environment,

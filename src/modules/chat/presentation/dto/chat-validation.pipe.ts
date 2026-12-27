@@ -1,4 +1,13 @@
 import {
+  CredentialsDto,
+  EmptyAuthDto,
+} from '../../../auth/presentation/auth.dto';
+import {
+  CreateConversationDto,
+  RenameConversationDto,
+  PrivateMessageDto,
+} from '../../../conversations/presentation/conversation.dto';
+import {
   type ArgumentMetadata,
   BadRequestException,
   ValidationPipe,
@@ -27,6 +36,27 @@ export class ChatValidationPipe extends ValidationPipe {
     value: unknown,
     metadata: ArgumentMetadata,
   ): Promise<unknown> {
+    const shapes = new Map<unknown, readonly string[]>([
+      [CredentialsDto, ['email', 'password']],
+      [EmptyAuthDto, []],
+      [CreateConversationDto, ['title']],
+      [RenameConversationDto, ['title', 'expectedRevision']],
+      [
+        PrivateMessageDto,
+        ['message', 'modelId', 'clientTurnId', 'expectedRevision'],
+      ],
+    ]);
+    const keys = shapes.get(metadata.metatype);
+    if (
+      keys &&
+      (typeof value !== 'object' ||
+        value === null ||
+        Array.isArray(value) ||
+        Object.keys(value).some((key) => !keys.includes(key)))
+    )
+      throw new BadRequestException();
+    // Empty DTOs have no class-validator metadata; raw shape validation above is complete.
+    if (metadata.metatype === EmptyAuthDto) return value;
     if (
       metadata.metatype === SendMessageDto &&
       (typeof value !== 'object' ||

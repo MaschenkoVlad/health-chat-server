@@ -286,3 +286,18 @@ try {
 Markdown is the canonical API documentation; no OpenAPI generator is installed.
 See [streaming mechanisms and verified SDK references](../learning/llm-streaming.md)
 and [HTTP tests](../../test/chat-streaming.e2e-spec.ts).
+
+## Private saved conversations (Phase 6)
+
+The same event contract also serves POST `/api/conversations/{id}/messages` with
+bearer authentication and the [private message DTO](conversations.md). The private
+use case commits the approved complete pair before the shared HTTP helper calls
+`SseWriter`. A commit failure is a pre-stream JSON HTTP error, never a start/delta.
+Private streams set `Cache-Control: no-store, no-transform` and retain
+`X-Accel-Buffering: no`; the guest header behavior remains unchanged.
+
+The SSE requestId is distinct from clientTurnId. Error/EOF means delivery failed,
+but a committed result can remain saved after disconnect. Reload the latest saved
+page and match clientTurnId; display that full result once. A missing first reload
+is inconclusive, so keep the incomplete attempt and allow manual reload. Never
+retry generation automatically. See the [Stop timeline](conversations.md#sending-and-recovery-handoff).

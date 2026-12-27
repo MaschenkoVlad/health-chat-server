@@ -1,7 +1,7 @@
 {
   "name": "health-chat-server",
   "version": "0.0.1",
-  "description": "Educational Health & Beauty AI Assistant backend — Phase 4 stateless guarded chat",
+  "description": "Educational Health & Beauty AI Assistant backend \u2014 Phase 6 accounts and saved conversations",
   "author": "",
   "private": true,
   "license": "UNLICENSED",
@@ -26,7 +26,11 @@
     "test:watch": "jest --watch",
     "test:cov": "jest --coverage",
     "test:debug": "node --inspect-brk -r tsconfig-paths/register -r ts-node/register node_modules/.bin/jest --runInBand",
-    "test:e2e": "jest --config ./test/jest-e2e.json"
+    "test:e2e": "jest --config ./test/jest-e2e.json",
+    "db:generate": "prisma generate",
+    "db:migrate": "prisma migrate deploy",
+    "db:status": "prisma migrate status",
+    "test:db": "node scripts/test-database.mjs"
   },
   "dependencies": {
     "@google/genai": "3.7.0",
@@ -34,9 +38,15 @@
     "@nestjs/config": "4.0.4",
     "@nestjs/core": "11.2.12",
     "@nestjs/platform-express": "11.2.12",
+    "@prisma/adapter-pg": "7.10.1",
+    "@prisma/client": "7.10.1",
+    "argon2": "0.45.3",
     "class-transformer": "0.5.1",
     "class-validator": "0.15.1",
+    "dotenv": "18.0.10",
+    "jsonwebtoken": "9.0.3",
     "openai": "7.65.0",
+    "pg": "8.23.1",
     "reflect-metadata": "0.2.2",
     "rxjs": "7.8.2"
   },
@@ -48,6 +58,7 @@
     "@nestjs/testing": "11.2.12",
     "@types/express": "5.0.6",
     "@types/jest": "30.0.0",
+    "@types/jsonwebtoken": "9.0.10",
     "@types/node": "22.20.7",
     "@types/supertest": "7.2.1",
     "eslint": "9.39.5",
@@ -56,6 +67,7 @@
     "globals": "17.14.0",
     "jest": "30.5.2",
     "prettier": "3.10.1",
+    "prisma": "7.10.1",
     "source-map-support": "0.5.21",
     "supertest": "7.3.2",
     "ts-jest": "29.4.15",
@@ -84,5 +96,15 @@
     "setupFiles": [
       "<rootDir>/../test/disable-external-fetch.ts"
     ]
+  },
+  "overrides": {
+    "prisma": {
+      "effect": "3.22.1",
+      "mysql2": "3.25.0",
+      "cross-spawn": "7.1.1"
+    },
+    "argon2": {
+      "cross-spawn": "7.1.1"
+    }
   }
 }

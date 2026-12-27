@@ -22,6 +22,7 @@ import { ChatController } from './presentation/controllers/chat.controller';
 @Module({
   imports: [ConfigModule],
   controllers: [ChatController],
+  exports: [SendMessageUseCase],
   providers: [
     {
       provide: MODEL_REGISTRY,

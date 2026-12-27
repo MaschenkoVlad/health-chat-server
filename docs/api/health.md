@@ -34,7 +34,7 @@ dependencies. No readiness endpoint or dependency probes are implemented.
 Without `FRONTEND_ORIGIN`, CORS is disabled and no CORS access headers are added.
 With an exact origin configured, matching browser requests receive
 `Access-Control-Allow-Origin` for that origin. Other origins receive no allow-origin
-header. Credentials are disabled; `Access-Control-Allow-Credentials` is absent.
+header. Matching requests receive `Access-Control-Allow-Credentials: true`; other origins receive no credential permission. Auth POSTs additionally enforce the [browser session checks](auth.md).
 
 A disallowed origin does not turn the response into a 403: the HTTP response is
 still 200, but browser JavaScript cannot read it under CORS rules. Non-browser

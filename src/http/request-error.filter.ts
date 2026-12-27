@@ -1,10 +1,11 @@
+import { AccountError } from '../modules/auth/application/account.error';
 import {
   ArgumentsHost,
   Catch,
   type ExceptionFilter,
   HttpException,
 } from '@nestjs/common';
-import type { Response } from 'express';
+import type { Request, Response } from 'express';
 
 /** Sanitizes parser/DTO/unknown failures, preserving explicitly mapped HTTP errors.
  * @see docs/api/chat.md
@@ -12,6 +13,25 @@ import type { Response } from 'express';
 @Catch()
 export class RequestErrorFilter implements ExceptionFilter {
   catch(exception: unknown, host: ArgumentsHost): void {
+    const response = host.switchToHttp().getResponse<Response>();
+    if (response.destroyed || response.writableEnded) return;
+    if (exception instanceof AccountError) {
+      const errors = {
+        UNAUTHENTICATED: [401, 'Invalid credentials or session.'],
+        REGISTRATION_CONFLICT: [409, 'Registration could not be completed.'],
+        NOT_FOUND: [404, 'Conversation not found.'],
+        CONFLICT: [
+          409,
+          'The conversation changed or this turn was already submitted.',
+        ],
+        INVALID_REQUEST: [400, 'Invalid request.'],
+      } as const;
+      const [statusCode, message] = errors[exception.code];
+      response
+        .status(statusCode)
+        .json({ statusCode, code: exception.code, message });
+      return;
+    }
     // Express body-parser's 413 is not a Nest HttpException. Handle its known
     // shape explicitly so the default exception logger cannot dump parser data.
     const parserTooLarge =
@@ -24,7 +44,6 @@ export class RequestErrorFilter implements ExceptionFilter {
         : parserTooLarge
           ? 413
           : 500;
-    const response = host.switchToHttp().getResponse<Response>();
     const mapped =
       exception instanceof HttpException ? exception.getResponse() : undefined;
     if (
@@ -55,7 +74,10 @@ export class RequestErrorFilter implements ExceptionFilter {
       message:
         statusCode === 413
           ? 'The request body is too large.'
-          : 'Body must contain a nonblank message of at most 2000 UTF-16 code units, optionally an enabled modelId and at most four complete user/assistant history pairs. No other fields are allowed.',
+          : host.switchToHttp().getRequest<Request>().path !==
+              '/api/chat/message'
+            ? 'Invalid request.'
+            : 'Body must contain a nonblank message of at most 2000 UTF-16 code units, optionally an enabled modelId and at most four complete user/assistant history pairs. No other fields are allowed.',
     });
   }
 }
