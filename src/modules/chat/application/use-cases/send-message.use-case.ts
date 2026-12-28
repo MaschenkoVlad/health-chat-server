@@ -137,8 +137,10 @@ export class SendMessageUseCase {
     if (
       typeof generated.text !== 'string' ||
       !generated.text.trim() ||
-      generated.text.length > CHAT_LIMITS.answer
+      generated.text.length > CHAT_LIMITS.answer ||
+      generated.text.includes('\u0000')
     ) {
+      // Reject text that cannot be persisted before spending a review call.
       throw new TextGenerationError('invalid_response');
     }
     const candidate = streaming ? generated.text : generated.text.trim();

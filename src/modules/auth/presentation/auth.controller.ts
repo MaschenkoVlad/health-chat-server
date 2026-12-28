@@ -74,8 +74,8 @@ export class AuthController {
     @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
   ) {
-    response.clearCookie('hb_refresh', this.options());
     await this.auth.logout(this.secret(request));
+    response.clearCookie('hb_refresh', this.options());
   }
   @Get('me')
   @UseGuards(BearerGuard)

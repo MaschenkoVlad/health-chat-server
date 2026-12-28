@@ -5,7 +5,8 @@ token and current session; ownership always comes from that verified identity.
 Cookie-only requests cannot access these resources. Auth/private responses use
 `Cache-Control: no-store`; SSE adds `no-transform` and `X-Accel-Buffering: no`.
 
-Guest `/api/chat/message`, `/api/chat/models` and `/api/health` remain unchanged.
+Guest `/api/chat/message` shares the [chat text validation](chat.md#request).
+`/api/chat/models` and `/api/health` remain unchanged.
 Guests never create database records. There is no guest import, private-to-guest
 fallback, title-generation model call, offline sync or automatic regeneration.
 
@@ -51,6 +52,15 @@ Strict body DTOs reject extra fields, including `userId`, `ownerId`, `history`,
 `expectedRevision` is an integer 0..2147483646; negative/fractional/string/null
 values are rejected. Message text is trimmed, nonblank and at most 2,000 UTF-16
 units. A saved public answer is nonblank and at most 8,000 UTF-16 units.
+
+Messages and titles must not contain U+0000 (NUL), which PostgreSQL text/varchar
+cannot store. Both decoded JSON `\u0000` and embedded NUL are rejected with
+400 `INVALID_REQUEST` before conversation writes or provider calls. This covers
+title creation and renaming. Generated answers containing NUL return
+502 `PROVIDER_INVALID_RESPONSE` before review or commit, including when SSE was
+requested: no turn/revision is saved and no SSE events are sent. Text is rejected,
+not silently stripped; ordinary Unicode, newlines, tabs and literal `\\u0000`
+text remain valid.
 
 Missing and foreign conversation IDs both return 404 `NOT_FOUND`. Invalid UUID,
 cursor, before marker, body or unknown query field returns 400 `INVALID_REQUEST`.
@@ -139,3 +149,6 @@ Sending `/messages` with the JSON above (and optionally SSE Accept) invokes the
 configured provider; do not run live generation for Phase 6 verification. The
 [database tests](../../test/phase6.database.e2e-spec.ts) exercise both transports
 with fake providers. Frontend navigation/offline synchronization remain separate tasks.
+The default [account HTTP regressions](../../test/accounts.e2e-spec.ts) use real
+guards, DTOs and use cases with mocked persistence/provider ports to cover NUL
+rejection before generation or commit without requiring PostgreSQL.

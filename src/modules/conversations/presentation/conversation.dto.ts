@@ -16,11 +16,14 @@ import { MessageInputDto } from '../../chat/presentation/dto/send-message.dto';
 class TitleUnits implements ValidatorConstraintInterface {
   validate(value: unknown) {
     return (
-      typeof value === 'string' && value.length >= 1 && value.length <= 100
+      typeof value === 'string' &&
+      value.length >= 1 &&
+      value.length <= 100 &&
+      !value.includes('\u0000')
     );
   }
 }
-/** Strict optional title; null is invalid. */
+/** Strict optional title; null and PostgreSQL-incompatible NUL are invalid. */
 export class CreateConversationDto {
   @ValidateIf((_object: unknown, value: unknown) => value !== undefined)
   @Transform(({ value }: { value: unknown }) =>

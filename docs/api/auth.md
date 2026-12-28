@@ -58,6 +58,15 @@ cannot authorize them. A failed login is not a signal to refresh. Coordinate one
 refresh at a time across concurrent callers/tabs; automatic generation retry is
 never part of restoring authentication.
 
+The `Authorization` scheme is case-insensitive: `Bearer`, `bearer`, `BEARER` and
+mixed-case spellings are accepted, as required by
+[RFC 9110 §11.1](https://www.rfc-editor.org/rfc/rfc9110.html#section-11.1).
+The access token itself is preserved exactly; its case must not be changed.
+Scheme matching does not bypass JWT validation or the active-session check.
+The [guard tests](../../src/modules/auth/presentation/bearer.guard.spec.ts) cover
+parsing and exact token forwarding; [HTTP regressions](../../test/accounts.e2e-spec.ts)
+exercise identity and conversation routes with real synthetic JWTs and mocked storage.
+
 Email is trimmed, lowercased, validated and capped at 254 characters. Passwords
 are 15–128 Unicode code points (including spaces), preserved exactly: no trimming,
 normalization or truncation. Extra keys, nulls and invalid shapes return 400.
@@ -81,7 +90,16 @@ Deletion uses the same path/security attributes and omits Domain. Every refresh
 rotates 32 random bytes encoded as base64url; only SHA-256 digests are persisted.
 The family expiry never moves. Consumed digests remain for replay detection.
 Definitive refresh rejection clears the cookie; infrastructure failure does not
-pretend the session is invalid. Logout expires even an absent/stale cookie.
+pretend the session is invalid. Logout clears the cookie only after the store
+successfully completes revocation (or reports an absent/stale credential).
+An infrastructure failure returns 500 `INTERNAL_ERROR` without expiring the
+cookie, so the browser can explicitly retry with the same credential. Missing
+cookies still produce an idempotent 204. A failed logout does not confirm session
+revocation; the client must not treat it as a successful server-side logout.
+
+The default [account HTTP regression](../../test/accounts.e2e-spec.ts) uses a
+cookie jar and a failing identity-store port to verify failure, successful retry
+and cookie deletion without a live database.
 
 Safe application errors use `{statusCode,code,message}`:
 
