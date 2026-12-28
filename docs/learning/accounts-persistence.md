@@ -136,6 +136,15 @@ trimmed email, positive family lifetime, nonnegative revision, positive turn seq
 and nonempty bounded text. Application DTOs enforce exact UTF-16 lengths; PostgreSQL
 `length` counts characters, so the SQL text check is a coarse second boundary.
 
+PostgreSQL [character types](https://www.postgresql.org/docs/17/datatype-character.html)
+cannot store U+0000 (NUL). JavaScript `trim()` does not remove it, and a JSON
+`\u0000` escape becomes this character after parsing. Message/title DTOs reject
+NUL before provider calls or conversation writes; the shared chat pipeline rejects
+NUL in generated candidates before review. This prevents discovering an unusable
+message only at the final insert after generation has consumed provider quota.
+The [HTTP regressions](../../test/accounts.e2e-spec.ts) verify these boundaries
+with fake ports for JSON and SSE; they do not exercise actual PostgreSQL writes.
+
 - Unique email resolves concurrent registration races; application lookup alone cannot.
 - `(conversationId, clientTurnId)` is the turn primary key. A unique
   `(conversationId, sequence)` index prevents duplicate sequence numbers.

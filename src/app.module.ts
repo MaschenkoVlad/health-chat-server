@@ -6,7 +6,7 @@ import { validateEnvironment } from './config/environment';
 import { HealthModule } from './modules/health/health.module';
 import { ChatModule } from './modules/chat/chat.module';
 
-/** Composition root: validates configuration and registers liveness and chat.
+/** Composition root: validates configuration and wires health, chat, accounts and saved conversations.
  * @see docs/architecture/overview.md
  */
 @Module({

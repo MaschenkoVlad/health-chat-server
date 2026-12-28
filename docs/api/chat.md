@@ -1,9 +1,15 @@
-# Chat HTTP contract — Phase 5 (JSON and shared request)
+# Guest chat and shared generation HTTP contract — Phase 6
 
 This is the canonical handoff to the separate Vue frontend. Implemented locally;
 real-model behavior and account access remain unverified. Requests use JSON over
 HTTP; JSON remains the default. Explicit SSE Accept uses the
 [reviewed streaming contract](chat-streaming.md). [Health](health.md) and the Phase 3 catalog are unchanged.
+
+This document describes the stateless guest endpoint and shared generation/error
+semantics used in Phase 6. Accounts and PostgreSQL-backed history use the
+[auth](auth.md) and [private conversation](conversations.md) contracts. Private
+message requests do not accept client history; the server reconstructs it from
+authorized records and commits the reviewed turn before delivery.
 
 ## Routes and compatibility
 
@@ -65,6 +71,11 @@ extra top-level fields fail with 400 **before any provider call**. Nested DTOs a
 aggregate constraints run at runtime. Current input is separate from history and
 is appended once as the current user turn; the server does not deduplicate text
 that the client explicitly repeated in history.
+
+Messages and history content must not contain U+0000 (NUL), including a JSON
+`\u0000` escape decoded to that character. Such input returns 400 `INVALID_REQUEST`
+before any provider call. This shared rule also protects private persistence;
+newlines, tabs, emoji and literal backslash text such as `\\u0000` remain valid.
 
 The JSON parser limit is **192 KiB (196608 bytes)**. It allows compact valid
 payloads even if all 26000 content units use six-byte JSON escapes, plus envelope
@@ -143,6 +154,10 @@ retry. A generated text refusal without a provider block signal is still reviewe
 Classifier/reviewer failure is an error, never permission to bypass a guardrail.
 There is no second generation attempt.
 
+Generated candidates containing U+0000 are rejected before review with
+502 `PROVIDER_INVALID_RESPONSE`, for both JSON and SSE. The candidate is neither
+delivered nor saved; generation has already run, but no review call is made.
+
 ## Errors and completion semantics
 
 All documented errors use `{ "statusCode": number, "code": string, "message": string }`.
@@ -214,11 +229,22 @@ There are no token-counting/model-discovery calls. Default output allowances are
 potentially included; input costs are additional. These are caps, not reported
 usage or guaranteed answer lengths. Actual usage is not exposed/logged.
 
-The app remains bound to loopback. No rate limiter was added for this local phase;
-per-turn bounds do not cap concurrent callers or protect a public deployment.
-CORS remains one exact configured origin with credentials disabled. Model access,
-quotas, data retention and free-tier eligibility depend on the account. No billing
-settings are changed. Frontend source has not been modified or integration-tested.
+The app remains bound to loopback. Auth POSTs have a shared per-process/IP limit
+of 20 requests per minute; guest/private generation has no request rate limiter.
+Per-turn bounds do not cap concurrent callers or protect a public deployment.
+
+When `FRONTEND_ORIGIN` is configured, CORS allows that exact origin with
+`credentials: true`, methods GET/POST/PATCH/DELETE/OPTIONS and headers
+Content-Type/Authorization/X-Requested-With/Accept. Other origins receive no CORS
+permission. With no configured origin, CORS middleware is disabled. Auth POSTs
+also require the exact Origin and `X-Requested-With: HealthBeautyAI`; cookie-based
+requests use Fetch `credentials: 'include'`. See the [browser auth boundary](auth.md#browser-boundary).
+The guest endpoint remains unauthenticated; allowing credentials does not give it
+saved history or replace authorization on private routes.
+
+Model access, quotas, data retention and free-tier eligibility depend on the
+account. No billing settings are changed. Frontend source has not been modified
+or integration-tested.
 
 The [HTTP tests](../../test/chat.e2e-spec.ts) exercise this contract with fake
 providers, including UTF-16/Unicode limits, every outcome and representative

@@ -179,6 +179,8 @@ describe('Chat HTTP API', () => {
     { message: ['hello'] },
     { message: 'x'.repeat(2001) },
     { message: '🧴'.repeat(1001) },
+    { message: '\u0000' },
+    { message: 'Synthetic\u0000question' },
     [],
     [{ message: 'hello' }],
     ...[
@@ -227,6 +229,8 @@ describe('Chat HTTP API', () => {
     [{ role: 'user', content: 'x'.repeat(2001) }, pair[1]],
     [pair[0], { role: 'assistant', content: '🧴'.repeat(4001) }],
     [pair[0], { role: 'assistant', content: '' }],
+    [{ role: 'user', content: 'Synthetic\u0000question' }, pair[1]],
+    [pair[0], { role: 'assistant', content: 'Synthetic\u0000answer' }],
     [{ role: 'user', content: 'x', extra: true }, pair[1]],
     [pair[0], { role: 'assistant', content: 'x', extra: true }],
     [{ content: 'Synthetic' }, pair[1]],

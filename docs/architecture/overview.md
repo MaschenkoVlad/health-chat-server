@@ -2,15 +2,23 @@
 
 ## Implemented: Phase 6
 
-One NestJS/Express process is a modular monolith. Health owns liveness. Chat owns
-stateless orchestration, context selection, decision policy, templates and ports.
-Infrastructure owns Groq/Gemini SDK requests, native role/schema mapping, completion
-signals and sanitized upstream errors. The separate frontend uses the
-[canonical HTTP contract](../api/chat.md); its repository is unchanged.
+One NestJS/Express process is a modular monolith. [AppModule](../../src/app.module.ts)
+always loads Health, Chat, Auth and Conversations. Health owns liveness. Chat owns
+stateless generation, context selection, decision policy, templates and provider
+ports. Auth owns accounts and session lifecycle; Conversations owns saved history
+and wraps generation in authorized snapshot/commit operations. Both use Prisma
+adapters and one PostgreSQL pool through DatabaseModule.
 
-There is no domain model needed for this orchestration, no database, auth,
-memory service, tool execution, agent loop or RAG. Plain TypeScript
-policies/use cases do not import NestJS, HTTP, provider SDKs or concrete adapters.
+LLM infrastructure owns Groq/Gemini SDK requests, native role/schema mapping,
+completion signals and sanitized upstream errors. The separate frontend uses the
+[guest/shared chat](../api/chat.md), [auth](../api/auth.md) and
+[private conversation](../api/conversations.md) contracts; its repository is unchanged.
+
+Guest dialogue is transient and never stored in PostgreSQL. Authenticated history
+is persisted with ownership checks. No separate memory service, tool execution,
+agent loop or RAG is implemented. Plain TypeScript policies/use cases depend on
+application-owned ports, without importing NestJS, HTTP, Prisma, provider SDKs or
+concrete adapters. No separate domain model is needed for the current orchestration.
 
 | Boundary                  | Source and responsibility                                                                                                                                                                                                                                |
 | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -22,6 +30,9 @@ policies/use cases do not import NestJS, HTTP, provider SDKs or concrete adapter
 | Selection                 | [Registry port](../../src/modules/chat/application/ports/model-registry.port.ts), [configured registry](../../src/modules/llm/configured-model-registry.ts): stable aliases, one source for catalog and lookup                                           |
 | Infrastructure            | [Groq](../../src/modules/llm/adapters/groq.adapter.ts), [Gemini](../../src/modules/llm/adapters/gemini.adapter.ts), [wire schemas](../../src/modules/llm/adapters/decision-schemas.ts)                                                                   |
 | Lifetime                  | [Turn deadline](../../src/modules/chat/application/turn-deadline.ts), [provider deadline](../../src/modules/llm/adapters/provider-deadline.ts): remaining time, abort, cleanup                                                                           |
+| Accounts and sessions     | [AuthModule](../../src/modules/auth/auth.module.ts), [AuthService](../../src/modules/auth/application/auth.service.ts): credential/token/identity ports, browser and bearer guards                                                                       |
+| Saved conversations       | [ConversationsModule](../../src/modules/conversations/conversations.module.ts), [private use case](../../src/modules/conversations/application/send-private-message.use-case.ts): owner-scoped history and commit before delivery                        |
+| Database                  | [DatabaseModule](../../src/infrastructure/database/database.module.ts), [DatabaseService](../../src/infrastructure/database/database.service.ts): shared lazy Prisma/PostgreSQL pool; adapters implement application ports                               |
 
 ## Data flow and dependency direction
 
@@ -48,6 +59,10 @@ Read these views in order:
 3. [Context selection](../learning/context-management.md#selection-flow) shows the local budget loop.
 4. [Guardrail decisions](../learning/guardrails.md#pipeline-and-policy) shows early exits.
 
+The diagrams below focus on the shared generation pipeline and the guest HTTP
+entry point. The [account and persistence boundary](#account-and-persistence-boundary-phase-6)
+describes how private requests add authentication, canonical history and storage.
+
 ```mermaid
 flowchart LR
   HTTP[Controller / DTO] --> UseCase[SendMessageUseCase]
@@ -70,11 +85,13 @@ shows early safety decisions and error exits.
 
 ### One request: actual callers
 
-This sequence shows the preserved JSON path. SSE shares the same private pipeline;
+This sequence shows the guest JSON path. SSE shares the same generation pipeline;
 its generation uses `stream` and bounded accumulation. The reviewed delivery then
 passes to the presentation writer. See the [SSE sequence](../learning/llm-streaming.md#two-different-streams).
 The JSON sequence follows
 [SendMessageUseCase.execute](../../src/modules/chat/application/use-cases/send-message.use-case.ts).
+Private requests call `executeReviewed` with authorized stored history, then
+commit the pair before JSON or SSE delivery.
 `selected.generator` and `selected.decisions` refer to the same configured adapter
 instance. They name two capabilities, not two different providers. Registry lookup,
 context selection, JSON parsing and template selection make no LLM calls.
@@ -120,7 +137,7 @@ sequenceDiagram
     D-->>U: normalized result
     alt Generation is explicitly blocked
       U->>U: safeReply(safety)
-    else Completed nonblank candidate within the length limit
+    else Completed nonblank, NUL-free candidate within the length limit
       U->>D: run(perCallTimeout, review callback)
       D->>A: decide(review, policy, data including candidate)
       A->>A: complete with review schema
@@ -154,9 +171,10 @@ policy settings into `SendMessageUseCase`, and the same registry into
 substitution. Both approved models already support the required capabilities.
 
 The factory constructs; the registry looks up; adapters translate; each chosen
-capability is an interchangeable strategy; Nest supplies dependencies. The module
-exports nothing. No circular modules, service locator or inbound interface is
-needed. Tests override `MODEL_REGISTRY` with
+capability is an interchangeable strategy; Nest supplies dependencies. ChatModule
+exports `SendMessageUseCase` so ConversationsModule can reuse the reviewed
+generation pipeline. Its registry and adapters stay internal. No circular modules,
+service locator or inbound interface is needed. Tests override `MODEL_REGISTRY` with
 [fake capabilities](../../test/fixtures/fake-model.ts). Composition tests instantiate
 the actual configured adapters without inference.
 
@@ -192,10 +210,18 @@ partial/unapproved configuration fails before listening. At least one is require
 Health/catalog never probe quota or availability. ConfigService cannot fall back
 to later unvalidated process environment values.
 
-Each turn holds input, selected pairs and candidate transiently. Singleton classes
-retain dependencies/configuration only. No guest history, accounts or raw-content
-logs exist. History and candidate are untrusted data. Output is buffered until
-review permits delivery; server templates replace unsafe/rejected text. SDK and
+Database/auth configuration is required at startup. The Prisma pool is lazy;
+health, catalog and guest generation do not query PostgreSQL. Account and private
+conversation routes use it to check sessions and read/write authorized records.
+
+Each generation holds input, selected pairs and candidate transiently. Guest
+history is not persisted; PostgreSQL holds account records, session credentials
+as digests and complete approved private turns. The shared pipeline retains no
+dialogue between requests. BrowserAuthGuard also holds bounded per-IP rate-limit
+windows in memory. No raw conversation content or credentials are logged.
+History and candidate are untrusted data. Output is buffered until review permits
+delivery; private turns additionally commit before delivery. Server templates
+replace unsafe/rejected text. SDK and
 parser failures are rebuilt without sensitive payloads. Deadlines bound local
 waiting, not provider-side computation or billing. Response disconnect propagates
 AbortSignal through every stage, including provider iteration. The shared CallScope
@@ -209,9 +235,11 @@ and pre-delivery review were chosen. [Chat module](../modules/chat.md) and
 
 `TextGenerationPort` adds stream alongside generate; the same MODEL_REGISTRY
 binding supplies both. Provider chunks remain private application data until the
-existing structured review passes. The controller negotiates Accept, calls
-execute/executeStream and owns Express response lifecycle. SseWriter starts headers
-only after a ReviewedDelivery exists, so provider failures preserve ordinary JSON
+existing structured review passes. The shared `deliverChat` helper negotiates
+Accept and owns Express response lifecycle. Guest routes call
+`execute`/`executeStream`; private routes use `executeReviewed` through the private
+use case and commit before returning its delivery. SseWriter starts headers
+only after that callback resolves, so provider/storage failures preserve ordinary JSON
 status codes. Output delivery is bounded and waits for socket drain. There is no
 SDK/Express dependency in the use case. See the [decision](../adr/004-reviewed-provider-streaming.md),
 [contract](../api/chat-streaming.md) and [learning guide](../learning/llm-streaming.md).

@@ -116,6 +116,15 @@ it.each<[string, TextGenerationChunk[]]>([
   ['empty', [{ type: 'complete' }]],
   ['EOF', [{ type: 'delta', text: 'private' }]],
   [
+    'NUL in a separate chunk',
+    [
+      { type: 'delta', text: 'Synthetic' },
+      { type: 'delta', text: '\u0000' },
+      { type: 'delta', text: 'answer' },
+      { type: 'complete' },
+    ],
+  ],
+  [
     'oversize',
     [
       { type: 'delta', text: 'x'.repeat(8000) },

@@ -14,7 +14,9 @@ import {
 } from 'class-validator';
 import { CHAT_LIMITS } from '../../application/context/dialogue';
 
-/** class-validator Length counts code points; this contract requires UTF-16 units. */
+/** UTF-16 bounds and NUL-free text shared by guest and persisted dialogue.
+ * class-validator Length counts code points; this contract requires UTF-16 units.
+ */
 @ValidatorConstraint({ name: 'utf16Text', async: false })
 class Utf16Text implements ValidatorConstraintInterface {
   validate(value: unknown, args: ValidationArguments): boolean {
@@ -31,7 +33,8 @@ class Utf16Text implements ValidatorConstraintInterface {
     return (
       typeof value === 'string' &&
       value.trim().length > 0 &&
-      value.length <= max
+      value.length <= max &&
+      !value.includes('\u0000')
     );
   }
 }

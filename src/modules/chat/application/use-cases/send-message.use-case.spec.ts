@@ -215,8 +215,16 @@ describe('SendMessageUseCase', () => {
     },
   );
 
-  it.each(['', ' ', 'x'.repeat(8001)])(
-    'rejects blank/oversized candidate before review (case %#)',
+  it.each([
+    '',
+    ' ',
+    'x'.repeat(8001),
+    '\u0000',
+    '\u0000Synthetic',
+    'Synthetic\u0000answer',
+    'Synthetic\u0000',
+  ])(
+    'rejects blank/oversized/NUL candidate before review (case %#)',
     async (text) => {
       groq.generate.mockResolvedValue({ text });
       await expect(useCase.execute('Synthetic')).rejects.toEqual(
