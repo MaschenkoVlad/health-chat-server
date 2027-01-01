@@ -14,7 +14,11 @@ export function configureApp(app: NestExpressApplication): void {
   // 26,000 allowed content units × 6 JSON escape bytes plus envelope headroom.
   // Register before Nest's default parser so valid escaped Unicode fits.
   app.use((req: Request, res: Response, next: NextFunction) => {
-    if (/^\/api\/(auth|conversations)(\/|$)/i.test(req.path))
+    if (
+      /^\/api\/(auth|conversations|conversation-operations)(\/|$)/i.test(
+        req.path,
+      )
+    )
       res.setHeader('Cache-Control', 'no-store');
     next();
   });

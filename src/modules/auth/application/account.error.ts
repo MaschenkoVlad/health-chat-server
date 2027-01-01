@@ -6,6 +6,8 @@ export class AccountError extends Error {
       | 'REGISTRATION_CONFLICT'
       | 'NOT_FOUND'
       | 'CONFLICT'
+      | 'REVISION_CONFLICT'
+      | 'OPERATION_ID_REUSED'
       | 'INVALID_REQUEST',
   ) {
     super(code);

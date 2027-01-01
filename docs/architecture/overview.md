@@ -1,6 +1,6 @@
 # Architecture overview
 
-## Implemented: Phase 6
+## Implemented phases 6 and 8D
 
 One NestJS/Express process is a modular monolith. [AppModule](../../src/app.module.ts)
 always loads Health, Chat, Auth and Conversations. Health owns liveness. Chat owns
@@ -258,3 +258,10 @@ constraints, pooling, transaction boundaries and race timelines. The canonical
 [auth](../api/auth.md) and [conversation](../api/conversations.md) contracts define
 cookies, CORS, pagination, revision conflicts and reconciliation. See
 [ADR-005](../adr/005-account-sessions-and-atomic-turns.md) for the trade-offs.
+
+Phase 8D adds [replay-safe metadata operations](../api/conversations.md#replay-safe-metadata-operations)
+to the same persistence port. The authenticated request takes a short session
+lock, claims an account-scoped operation ID and commits its receipt and change
+together. A replay can return the historical result after deletion. See
+[ADR-006](../adr/006-conversation-operation-receipts.md) for the transaction order,
+concurrency and retention costs.

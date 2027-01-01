@@ -1,20 +1,22 @@
 # Health & Beauty AI Assistant — Backend
 
 Phase 6 adds PostgreSQL persistence, email/password sessions and owner-scoped
-conversations around the existing reviewed JSON/SSE generation pipeline. Guest chat
-stays stateless. The separate Vue repository is unchanged; use the canonical
+conversations around the existing reviewed JSON/SSE generation pipeline. Phase 8D
+adds optional [replay-safe metadata operations](docs/api/conversations.md#replay-safe-metadata-operations)
+for manual sync. Guest chat stays stateless. The separate Vue repository is unchanged. Use the canonical
 [auth](docs/api/auth.md), [conversation](docs/api/conversations.md) and
 [streaming](docs/api/chat-streaming.md) contracts for the frontend handoff.
 
 **Local educational prototype only. Public deployment is not permitted yet.**
 The app binds to `127.0.0.1`. Guardrails are probabilistic; use synthetic data only.
-Offline synchronization, tools, agent loops and RAG remain outside this phase.
+The client outbox, automatic sending, a change feed, tools, agent loops and RAG
+remain outside this phase.
 
 ## Prerequisites and versions
 
 Use Node.js 22.15.0 or a newer 22.x release and npm 10.9.2 or a newer 10.x release.
-Phase 6 validation used Node 26.13.1/npm 11.20.0 available in this workspace;
-the declared Node 22/npm 10 toolchain was not rerun in this phase. Direct versions are pinned in
+Phase 8D validation used Node 26.13.1/npm 11.20.0 available in this workspace.
+The declared Node 22/npm 10 toolchain was not rerun in this phase. Direct versions are pinned in
 [package.json](package.json), with the npm [lockfile](package-lock.json).
 
 | Component                                   | Installed version        |
@@ -195,17 +197,16 @@ hosts are rejected. Credentialed CORS is now enabled only for this exact origin.
 
 ## Checks
 
-Verified on 2026-12-22 with Node 26.13.1/npm 11.20.0: **429 unit tests**, **172
-HTTP regression tests**, and **40 opt-in PostgreSQL/HTTP tests** passed. Lint,
-typecheck, build, formatting, diff whitespace and local Markdown file links passed.
-The tracked migration was applied to an empty disposable PostgreSQL 17.7 database;
-client generation and migration status passed. A compiled CommonJS smoke also verified health, synthetic registration and bearer identity against PostgreSQL. Database evidence comprises 5 tests
-for 6A, 17 for 6B and 18 for 6C, including actual socket disconnects. Earlier test
-setup/CORS/mock failures were corrected before these results.
+On 2026-12-30 with Node 26.13.1/npm 11.20.0, **451 unit tests**, **204 HTTP
+regressions** without PostgreSQL and **49 opt-in PostgreSQL/HTTP tests** passed.
+The latter include 40 Phase 6 tests and [9 Phase 8D tests](test/phase8d.database.e2e-spec.ts).
+Prisma 7.10.1 validated the schema, generated the client and applied both tracked
+migrations on an empty disposable PostgreSQL 17.7 database. Migration status was
+current and the schema comparison reported no difference. Lint and typecheck passed.
 
 The opt-in `npm run test:db` requires the separate disposable PostgreSQL instance;
 see [commands and evidence](docs/learning/accounts-persistence.md#disposable-integration-database).
-Default HTTP runs skip those 40 database tests, which were run separately.
+Default HTTP runs skip those 49 database tests, which were run separately.
 No live model calls, Node 22 run or frontend browser/proxy integration were performed.
 
 ```sh
@@ -248,6 +249,7 @@ No forced audit fix or unrelated direct dependency upgrade was applied.
 ## Documentation and limitations
 
 - [Accounts/database learning guide](docs/learning/accounts-persistence.md) and [session/turn ADR](docs/adr/005-account-sessions-and-atomic-turns.md)
+- [Operation receipts, retries and storage costs](docs/adr/006-conversation-operation-receipts.md)
 - [Auth API](docs/api/auth.md) and [private conversations API](docs/api/conversations.md)
 - [Reviewed SSE contract](docs/api/chat-streaming.md) and [streaming learning guide](docs/learning/llm-streaming.md)
 - [Frontend chat contract](docs/api/chat.md) and [health contract](docs/api/health.md)
@@ -275,4 +277,6 @@ win a late cancellation. Reconcile uncertain private delivery by clientTurnId.
 
 Auth throttling is per-process/IP only; guest/private generation still needs
 public-deployment abuse controls. Expired session records have no automatic purge
-job yet. Stop at Phase 6; the next exercise is the [refresh-replay transaction](docs/api/auth.md#concurrent-refresh-example), not implementing synchronization.
+job yet. Metadata receipts accumulate until account deletion. Try the
+[lost acknowledgement exercise](docs/learning/accounts-persistence.md#lost-acknowledgement-exercise)
+before connecting the Phase 8E client.

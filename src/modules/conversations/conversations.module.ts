@@ -10,11 +10,12 @@ import {
 import { SendPrivateMessageUseCase } from './application/send-private-message.use-case';
 import { PrismaConversationStore } from './infrastructure/prisma-conversation.store';
 import { ConversationsController } from './presentation/conversations.controller';
+import { ConversationOperationsController } from './presentation/conversation-operations.controller';
 
 /** Adds persistence around the existing policy pipeline without making guest chat depend on storage. */
 @Module({
   imports: [DatabaseModule, AuthModule, ChatModule],
-  controllers: [ConversationsController],
+  controllers: [ConversationsController, ConversationOperationsController],
   providers: [
     { provide: CONVERSATIONS, useClass: PrismaConversationStore },
     {

@@ -29,10 +29,44 @@ export interface PrivateMessage {
   expectedRevision: number;
 }
 
+/** One normalized metadata change. The server supplies the account and new chat ID. */
+export type ConversationOperation =
+  | { operationId: string; kind: 'create'; title: string }
+  | {
+      operationId: string;
+      kind: 'rename';
+      conversationId: string;
+      expectedRevision: number;
+      title: string;
+    }
+  | {
+      operationId: string;
+      kind: 'delete';
+      conversationId: string;
+      expectedRevision: number;
+    };
+
+/** Historical success, even after subsequent writes or physical chat deletion. */
+export interface ConversationReceipt {
+  operationId: string;
+  kind: ConversationOperation['kind'];
+  conversationId: string;
+  appliedRevision: number | null;
+}
+
 /** Owner predicates apply to EVERY operation, including nested history queries.
  * Snapshot is consistent; commit locks session and conditionally increments revision with the complete pair.
  */
 export interface ConversationStore {
+  /**
+   * Atomically apply or replay one operation for an active account.
+   * A different payload for a committed ID fails before target or revision checks.
+   * @see docs/api/conversations.md
+   */
+  applyOperation(
+    principal: Principal,
+    operation: ConversationOperation,
+  ): Promise<ConversationReceipt>;
   create(principal: Principal, title: string): Promise<ConversationSummary>;
   list(
     ownerId: string,

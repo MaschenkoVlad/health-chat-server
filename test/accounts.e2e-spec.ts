@@ -64,6 +64,7 @@ describe('Account HTTP regressions without PostgreSQL', () => {
     logout: mockPortMethod<IdentityStore['logout']>(),
   } satisfies jest.Mocked<IdentityStore>;
   const store = {
+    applyOperation: mockPortMethod<ConversationStore['applyOperation']>(),
     create: mockPortMethod<ConversationStore['create']>(),
     list: mockPortMethod<ConversationStore['list']>(),
     load: mockPortMethod<ConversationStore['load']>(),
@@ -124,6 +125,136 @@ describe('Account HTTP regressions without PostgreSQL', () => {
     expect(model.generate).not.toHaveBeenCalled();
     expect(model.stream).not.toHaveBeenCalled();
   }
+
+  describe('8D conversation operations', () => {
+    const path = '/api/conversation-operations';
+    const operationId = randomUUID();
+    const create = { operationId, kind: 'create', title: validText } as const;
+    const remove = {
+      operationId,
+      kind: 'delete',
+      conversationId: chat.id,
+      expectedRevision: 3,
+    } as const;
+    const rename = { ...remove, kind: 'rename', title: validText } as const;
+    const unauthorized = {
+      statusCode: 401,
+      code: 'UNAUTHENTICATED',
+      message: 'Invalid credentials or session.',
+    };
+    const submit = () =>
+      request(server).post(path).auth(token, { type: 'bearer' });
+
+    afterEach(noProviderCalls);
+
+    it.each([create, rename, remove] as const)(
+      'projects a normalized $kind and returns only the receipt',
+      async (operation) => {
+        const receipt = {
+          operationId,
+          kind: operation.kind,
+          conversationId: chat.id,
+          appliedRevision:
+            operation.kind === 'delete'
+              ? null
+              : operation.kind === 'create'
+                ? 0
+                : 4,
+        };
+        store.applyOperation.mockResolvedValue(receipt);
+        await submit()
+          .send({
+            ...operation,
+            operationId: operationId.toUpperCase(),
+            ...('title' in operation
+              ? { title: `  ${operation.title}  ` }
+              : {}),
+            ...('conversationId' in operation
+              ? { conversationId: chat.id.toUpperCase() }
+              : {}),
+          })
+          .expect(200, receipt)
+          .expect('Cache-Control', 'no-store');
+        expect(store.applyOperation).toHaveBeenCalledWith(principal, operation);
+      },
+    );
+
+    it('requires bearer authentication and a live session even for replays', async () => {
+      await request(server)
+        .post(path)
+        .set('Cookie', 'hb_refresh=synthetic')
+        .send(create)
+        .expect(401, unauthorized)
+        .expect('Cache-Control', 'no-store');
+      await request(server)
+        .post(path)
+        .auth('invalid', { type: 'bearer' })
+        .send(create)
+        .expect(401, unauthorized);
+      identity.active.mockResolvedValue(null);
+      await submit().send(create).expect(401, unauthorized);
+      expect(store.applyOperation).not.toHaveBeenCalled();
+    });
+
+    it('rejects batches, cross-kind fields, prototype keys and non-metadata input before storage', async () => {
+      for (const body of [
+        [create],
+        {},
+        { kind: 'create', operationId },
+        { ...create, kind: ['create'] },
+        { ...create, kind: 'constructor' },
+        { ...create, operationId: 'bad' },
+        { ...rename, operationId: undefined },
+        { ...remove, operationId: null },
+        { ...create, kind: 'send' },
+        { ...create, expectedRevision: 0 },
+        { ...create, conversationId: chat.id },
+        { ...rename, conversationId: 'invalid' },
+        { ...remove, conversationId: undefined },
+        { ...remove, conversationId: [chat.id] },
+        { ...rename, title: undefined },
+        { ...remove, expectedRevision: undefined },
+        { ...remove, title: null },
+        { ...create, ['__proto__']: {} },
+        { ...rename, constructor: {} },
+        { ...remove, prototype: {} },
+        { ...rename, toString: 'unexpected' },
+        ...[
+          'userId',
+          'ownerId',
+          'accountId',
+          'turns',
+          'history',
+          'message',
+          'prompt',
+          'modelId',
+          'temperature',
+          'credentials',
+          'accessToken',
+          'fingerprint',
+        ].map((key) => ({ ...create, [key]: 'synthetic' })),
+        ...[null, 1, false, ' ', '😀'.repeat(51), ...nulTexts].flatMap(
+          (title) => [
+            { ...create, title },
+            { ...rename, title },
+          ],
+        ),
+        ...[null, '3', -1, 3.1, 2147483647].flatMap((expectedRevision) => [
+          { ...rename, expectedRevision },
+          { ...remove, expectedRevision },
+        ]),
+      ]) {
+        await submit().send(body).expect(400, invalidRequest);
+      }
+      await submit()
+        .query({ userId: user.id })
+        .send(create)
+        .expect(400, invalidRequest);
+      await submit().type('form').send(create).expect(400, invalidRequest);
+      await submit().type('json').send('{').expect(400, invalidRequest);
+      expect(store.applyOperation).not.toHaveBeenCalled();
+    });
+  });
 
   it.each(['Bearer', 'bearer', 'BEARER', 'bEaReR'])(
     'accepts %s on identity and conversation routes with a real access token',

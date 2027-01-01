@@ -36,6 +36,7 @@ for (const args of [
     '--runInBand',
     '--watchman=false',
     'phase6.database.e2e-spec.ts',
+    'phase8d.database.e2e-spec.ts',
   ],
 ]) {
   const result = spawnSync(`node_modules/.bin/${args[0]}`, args.slice(1), {

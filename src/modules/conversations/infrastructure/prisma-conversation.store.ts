@@ -9,9 +9,11 @@ import type { DialogueTurn } from '../../chat/application/context/dialogue';
 import { TurnCancelledError } from '../../chat/application/ports/text-generation.error';
 import type {
   ConversationCursor,
+  ConversationOperation,
   ConversationStore,
   PrivateMessage,
 } from '../application/conversation.port';
+import { claimOperation } from './conversation-receipt';
 
 const summarySelect = {
   id: true,
@@ -42,15 +44,54 @@ const summary = (row: SummaryRow) => ({
 @Injectable()
 export class PrismaConversationStore implements ConversationStore {
   constructor(private readonly db: DatabaseService) {}
+
+  /** A failed mutation must throw so the uncommitted receipt rolls back with it. */
+  async applyOperation(principal: Principal, operation: ConversationOperation) {
+    const { userId } = principal;
+    return this.db.$transaction(
+      async (tx) => {
+        await lockActiveSession(tx, principal);
+        const { claimed, receipt } = await claimOperation(
+          tx,
+          userId,
+          operation,
+        );
+        if (!claimed) return receipt;
+        const { conversationId } = receipt;
+        if (operation.kind === 'create') {
+          await this.createOwned(tx, userId, operation.title, conversationId);
+        } else {
+          const changed =
+            operation.kind === 'rename'
+              ? await this.renameOwned(
+                  tx,
+                  userId,
+                  conversationId,
+                  operation.title,
+                  operation.expectedRevision,
+                )
+              : await this.deleteOwned(
+                  tx,
+                  userId,
+                  conversationId,
+                  operation.expectedRevision,
+                );
+          if (!changed.count) {
+            // Only the conditional write decides success. Distinguish stale from inaccessible afterwards.
+            await this.owned(tx, userId, conversationId);
+            throw new AccountError('REVISION_CONFLICT');
+          }
+        }
+        return receipt;
+      },
+      { isolationLevel: 'ReadCommitted' },
+    );
+  }
+
   async create(principal: Principal, title: string) {
     return this.db.$transaction(async (tx) => {
       await lockActiveSession(tx, principal);
-      return summary(
-        await tx.conversation.create({
-          data: { ownerId: principal.userId, title },
-          select: summarySelect,
-        }),
-      );
+      return summary(await this.createOwned(tx, principal.userId, title));
     });
   }
   async list(ownerId: string, cursor?: ConversationCursor) {
@@ -119,10 +160,13 @@ export class PrismaConversationStore implements ConversationStore {
     return this.db.$transaction(async (tx) => {
       await lockActiveSession(tx, principal);
       await this.owned(tx, principal.userId, id);
-      const changed = await tx.conversation.updateMany({
-        where: { id, ownerId: principal.userId, revision: expectedRevision },
-        data: { title, revision: { increment: 1 }, updatedAt: new Date() },
-      });
+      const changed = await this.renameOwned(
+        tx,
+        principal.userId,
+        id,
+        title,
+        expectedRevision,
+      );
       if (!changed.count) throw new AccountError('CONFLICT');
       return summary(await this.owned(tx, principal.userId, id));
     });
@@ -130,9 +174,7 @@ export class PrismaConversationStore implements ConversationStore {
   async delete(principal: Principal, id: string) {
     await this.db.$transaction(async (tx) => {
       await lockActiveSession(tx, principal);
-      const deleted = await tx.conversation.deleteMany({
-        where: { id, ownerId: principal.userId },
-      });
+      const deleted = await this.deleteOwned(tx, principal.userId, id);
       if (!deleted.count) throw new AccountError('NOT_FOUND');
     });
   }
@@ -224,6 +266,38 @@ export class PrismaConversationStore implements ConversationStore {
         throw new AccountError('CONFLICT');
       throw error;
     }
+  }
+  private createOwned(
+    tx: Prisma.TransactionClient,
+    ownerId: string,
+    title: string,
+    id?: string,
+  ) {
+    return tx.conversation.create({
+      data: { id, ownerId, title },
+      select: summarySelect,
+    });
+  }
+  private renameOwned(
+    tx: Prisma.TransactionClient,
+    ownerId: string,
+    id: string,
+    title: string,
+    revision: number,
+  ) {
+    return tx.conversation.updateMany({
+      where: { id, ownerId, revision },
+      data: { title, revision: { increment: 1 }, updatedAt: new Date() },
+    });
+  }
+  private deleteOwned(
+    tx: Prisma.TransactionClient,
+    ownerId: string,
+    id: string,
+    revision?: number,
+  ) {
+    // Only the original Phase 6 DELETE omits the revision predicate.
+    return tx.conversation.deleteMany({ where: { id, ownerId, revision } });
   }
   private async owned(
     tx: Prisma.TransactionClient,

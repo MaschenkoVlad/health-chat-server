@@ -19,6 +19,7 @@ it('returns no delivery until the persistence port commits; propagates failure w
     >()
     .mockRejectedValue(new AccountError('CONFLICT'));
   const store: ConversationStore = {
+    applyOperation: jest.fn(),
     create: jest.fn(),
     list: jest.fn(),
     load: jest.fn(),
