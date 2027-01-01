@@ -1,0 +1,74 @@
+generator client {
+  provider = "prisma-client"
+  output = "../src/infrastructure/database/generated"
+  moduleFormat = "cjs"
+  importFileExtension = ""
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Outcome {
+  answer
+  refusal
+  clarification
+  safety
+}
+
+model User {
+  id String @id @default(uuid()) @db.Uuid
+  email String @unique @db.VarChar(254)
+  passwordHash String
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+  sessions Session[]
+  conversations Conversation[]
+}
+
+model Session {
+  id String @id @default(uuid()) @db.Uuid
+  userId String @db.Uuid
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  expiresAt DateTime @db.Timestamptz(3)
+  revokedAt DateTime? @db.Timestamptz(3)
+  credentials RefreshCredential[]
+  @@index([userId])
+}
+
+model RefreshCredential {
+  digest String @id @db.Char(64)
+  sessionId String @db.Uuid
+  session Session @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  expiresAt DateTime @db.Timestamptz(3)
+  consumedAt DateTime? @db.Timestamptz(3)
+  @@index([sessionId])
+}
+
+model Conversation {
+  id String @id @default(uuid()) @db.Uuid
+  ownerId String @db.Uuid
+  owner User @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  title String @db.VarChar(100)
+  revision Int @default(0)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+  turns Turn[]
+  @@index([ownerId, updatedAt(sort: Desc), id(sort: Desc)])
+}
+
+model Turn {
+  conversationId String @db.Uuid
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  clientTurnId String @db.Uuid
+  sequence Int
+  message String
+  answer String
+  outcome Outcome
+  modelId String @db.VarChar(100)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  @@id([conversationId, clientTurnId])
+  @@unique([conversationId, sequence])
+  @@index([conversationId, outcome, sequence(sort: Desc)])
+}

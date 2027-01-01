@@ -1,0 +1,11 @@
+node_modules/
+dist/
+coverage/
+package-lock.json
+# Preserve existing agent instructions verbatim.
+AGENTS.md
+docs/agent/
+.env
+.env.*
+
+src/infrastructure/database/generated/
