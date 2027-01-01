@@ -20,6 +20,11 @@ export class RequestErrorFilter implements ExceptionFilter {
         UNAUTHENTICATED: [401, 'Invalid credentials or session.'],
         REGISTRATION_CONFLICT: [409, 'Registration could not be completed.'],
         NOT_FOUND: [404, 'Conversation not found.'],
+        REVISION_CONFLICT: [409, 'The conversation revision has changed.'],
+        OPERATION_ID_REUSED: [
+          409,
+          'Operation ID already used for another request.',
+        ],
         CONFLICT: [
           409,
           'The conversation changed or this turn was already submitted.',

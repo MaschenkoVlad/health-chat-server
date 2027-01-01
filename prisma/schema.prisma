@@ -24,6 +24,25 @@ model User {
   updatedAt DateTime @updatedAt @db.Timestamptz(3)
   sessions Session[]
   conversations Conversation[]
+  operationReceipts ConversationOperationReceipt[]
+}
+
+enum ConversationOperationKind {
+  create
+  rename
+  delete
+}
+
+/// Retain the result after a chat is deleted. Only account deletion cascades here.
+model ConversationOperationReceipt {
+  userId String @db.Uuid
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  operationId String @db.Uuid
+  kind ConversationOperationKind
+  fingerprint String @db.Char(64)
+  conversationId String @db.Uuid
+  appliedRevision Int?
+  @@id([userId, operationId])
 }
 
 model Session {

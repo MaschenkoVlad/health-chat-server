@@ -1,12 +1,15 @@
-# Accounts, PostgreSQL and atomic conversations — Phase 6
+# Accounts, PostgreSQL and atomic conversations — Phases 6 and 8D
 
-## The three increments
+## Implementation scope
 
 6A introduces the [schema](../../prisma/schema.prisma), tracked migration, one
 application [database client](../../src/infrastructure/database/database.service.ts)
 and persistence adapters. 6B introduces identity/password/token ports, rotating
 sessions and Nest guards. 6C wraps the existing reviewed pipeline in a private
 use case whose return value is unavailable until the complete pair commits.
+8D adds [replay-safe metadata operations](../api/conversations.md#replay-safe-metadata-operations)
+using the same conversation port. [ADR-006](../adr/006-conversation-operation-receipts.md)
+explains the order of the claim, conditional write and commit.
 
 Application classes are plain TypeScript. The `IDENTITY_STORE`, `CREDENTIALS`,
 `ACCESS_TOKENS` and `CONVERSATIONS` symbols bind application-owned interfaces to
@@ -20,6 +23,7 @@ erDiagram
   User ||--o{ Session : owns
   Session ||--o{ RefreshCredential : rotates
   User ||--o{ Conversation : owns
+  User ||--o{ ConversationOperationReceipt : retains
   Conversation ||--o{ Turn : contains
   User {
     uuid id PK
@@ -41,6 +45,14 @@ erDiagram
     uuid id PK
     uuid ownerId FK
     int revision
+  }
+  ConversationOperationReceipt {
+    uuid userId PK,FK
+    uuid operationId PK
+    enum kind
+    string fingerprint
+    uuid conversationId
+    int appliedRevision
   }
   Turn {
     uuid conversationId FK
@@ -123,18 +135,23 @@ docker stop health-chat-phase6-test
 
 The opt-in runner rejects non-loopback URLs, database names without `_test`, and
 URL parameters. It generates the client, deploys tracked migrations, checks status,
-then runs only the Phase 6 suite. It supplies Jest's `--experimental-vm-modules`
+then runs the Phase 6 and 8D database suites. It supplies Jest's `--experimental-vm-modules`
 flag for the installed Prisma/pg runtime's dynamic import. Normal unit/HTTP suites
-do not require PostgreSQL and skip this opt-in suite. All model ports are fake;
+do not require PostgreSQL and skip these opt-in suites. All model ports are fake;
 external fetch is disabled.
 
 ## What PostgreSQL enforces
 
-The generated SQL creates five tables and a four-value outcome enum, unique indexes
+The first migration creates five tables and a four-value outcome enum, unique indexes
 and cascading foreign keys. The reviewed SQL adds checks for canonical lowercase
 trimmed email, positive family lifetime, nonnegative revision, positive turn sequence
 and nonempty bounded text. Application DTOs enforce exact UTF-16 lengths; PostgreSQL
 `length` counts characters, so the SQL text check is a coarse second boundary.
+The [second migration](../../prisma/migrations/20261230000000_conversation_operation_receipts/migration.sql)
+adds an operation enum and a sixth table. Its primary key scopes replays to the
+account. A check requires revision zero for creates, a positive revision for
+renames and SQL NULL for deletes. A receipt survives deletion of a conversation
+and its turns. Deleting the account cascades its receipts.
 
 PostgreSQL [character types](https://www.postgresql.org/docs/17/datatype-character.html)
 cannot store U+0000 (NUL). JavaScript `trim()` does not remove it, and a JSON
@@ -198,10 +215,21 @@ sanitizes unexpected failures. Auth throttling is local; private/guest generatio
 still needs deployment-level abuse controls. PostgreSQL transactions cannot make
 remote model execution exactly once, stop remote charges, or solve offline sync.
 
+## Lost acknowledgement exercise
+
+Suppose a create commits, its response never arrives and another session deletes
+the conversation. What should a second **Sync changes** with the same request
+return? How many chats and receipts remain for this example?
+
+Expect the original HTTP 200 receipt with revision 0, a fresh detail GET returning
+404, zero chats and one receipt. A fresh operation ID would authorize a new create.
+Compare with the [socket disconnect and rollback tests](../../test/phase8d.database.e2e-spec.ts).
+
 ## Evidence
 
 The [database/HTTP suite](../../test/phase6.database.e2e-spec.ts) groups constraints,
-rotation and private-delivery tests by 6A/6B/6C. Default CI also exercises credential
+rotation and private-delivery tests by 6A/6B/6C. The [8D suite](../../test/phase8d.database.e2e-spec.ts)
+adds operation replay and race coverage. Default CI also exercises credential
 adapters, access claims, configuration and the private use case with fake ports.
 Actual executed totals and remaining limits are recorded in the README after checks.
 
